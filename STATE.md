@@ -2,7 +2,7 @@
 
 > Living, per-session document. Read at session start, update at session end. Source of truth for "what is running, what is open, what is next."
 
-Last update: 2026-09-15
+Last update: 2026-09-15T20:30Z
 
 ## Snapshot
 
@@ -35,7 +35,7 @@ Last update: 2026-09-15
 | volume `pwdmgr-nuget` | SDK container builds | NuGet package cache, owned by the host uid. |
 | network `pwdmgr-bench`, container `pwdmgr-bench-web` (5173, not published) | KDF benchmark (TESTING.md) | transient; remove after the run. |
 
-No production environments allocated.
+No production environments allocated. 2026-09-15 evening session: `pwdmgr-test-postgres` + network `pwdmgr-test` **running** for the wave-A backend slices (remove after the merge); executor worktrees under `.claude/worktrees/agent-*` (harness-managed, removed when their diff is harvested); ports 8080/8443 free until the verifier starts the compose stack.
 
 ## Sync state — GitHub / Docker Hub
 
@@ -58,8 +58,9 @@ GitHub Actions secrets configured (verified 2026-05-16):
 - [x] MVP wave 2–4 (#3 keyring crypto ADR-0009, #4 login + sessions ADR-0008, #5 keyring/vault API, #6 secret API, #7/#8 web client, #9 web image + TLS + CI) merged to `main` 2026-09-15 as #28–#32.
 - [x] `/api/v1/platform/info` reports `version` and `commit` (slice #4).
 - [x] `dbergt/pwdmgr-web` Dockerfile (slice #9). `pwdmgr-worker` / `pwdmgr-agent-gateway` still only when they have real content (§2.5).
-- [ ] Dependabot batch after the merge: #34 (metadata-action v6), #35 (nginx-unprivileged 1.31), #36 (build-push-action v7), #39 (Microsoft.NET.Test.Sdk 18.10.1) — routine, CI green → merge on `FREIGABE`; #33/#37/#38 closed as platform majors with ignore rules (this PR).
-- [ ] **Next:** post-MVP per ROADMAP — tenant/user onboarding without the dev seed (AP-015), vault sharing (wrap the vault key for another user's public key; the crypto is ready), audit events (AP-019), MFA, then the extension and the Windows agent. Decide the order in a new slice plan via `planner`.
+- [x] Dependabot batch after the merge: #34, #35, #36, #39 squash-merged on `FREIGABE` 2026-09-15 evening (`5c539fa`…`768f4c0`), CI green on `main`; #33/#37/#38 closed as platform majors with ignore rules (#40). New: #41 (postgres 16.10 → 16.15, minor, CI green) — next `FREIGABE`.
+- [ ] **In progress (2026-09-15 evening): post-MVP wave A** per [`docs/developer/post-mvp-slice-plan.md`](docs/developer/post-mvp-slice-plan.md) — #10 lint gate (AP-022), #11 onboarding API (AP-020), #12 sharing API (AP-021) in parallel worktrees; then integration branch `feature/wave-a`, #13/#14 web, verifier full pass, PR stack #10 → #14. **Tor K:** `critic` round 1 ÜBERARBEITEN (6 Major / 11 Minor, all plan text) → rev. 2; round 2 **ANNEHMEN MIT VORBEHALT** (R1–R6 text fixes, worked into rev. 3, no further round). Note: the earlier "AP-015 = onboarding" here was a mislabel — AP-015 is secret CRUD (done); onboarding is AP-020.
+- [ ] After wave A: audit events with hash chain (AP-019), vault-key rotation + ownership transfer, NuGet lockfile/CodeQL (wave B); MFA, retention, `/metrics`, invitations (wave C); composite PKs, Ed25519 pinning, groups (wave D) — sketched at the end of the plan.
 - [ ] Not solvable here: a real TLS certificate for a non-localhost deployment (operator: Traefik `tls.certificates`/ACME, OPERATIONS.md).
 - [x] Verifier hardening run at `b095a7d` (15 rows re-proven incl. P4-15/16, P9-05..07); its two catalogue-wording defects fixed (P9-06 `compose kill` ≠ crash, P4-16 token bucket ≠ fixed window), side finding closed (malformed JSON → 500 in Development → now 400 everywhere, `MalformedBodyTests`), UI retry after a failed keyring load, e2e recipe on the compose network. P3-01..05 texts from the `859d579` run transferred (they had never reached the catalogue).
 - [ ] Follow-ups from the security/ops/migration reviews that are roadmap-sized, not MVP blockers: per-tenant storage quotas (AP-0xx), MFA, retention/purge for soft-deleted secret versions, Prometheus metrics (`/metrics` answers 418 until then), image pinning by digest (tags are pinned to minor/patch, Dependabot `docker-compose` added), NuGet lockfile (`RestorePackagesWithLockFile`) + `--locked-mode`, CodeQL job, composite primary keys to close the 409 existence oracle. Trigger: first slice plan after the MVP merge.

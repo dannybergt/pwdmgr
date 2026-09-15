@@ -23,6 +23,9 @@ The project should move in small, reviewable packages.
 - AP-017: Secret templates and dynamic forms.
 - AP-018: LDAP auth spike.
 - AP-019: Audit event store with hash chaining.
+- AP-020: Tenant onboarding — tenant-admin role, first-run bootstrap, admin user management, forced password change (post-MVP slices #11/#13).
+- AP-021: Vault sharing — membership roles, member management, public-key lookup, share dialog with fingerprints (post-MVP slices #12/#14).
+- AP-022: Frontend lint gate — eslint flat config in CI (post-MVP slice #10).
 
 ## Definition of Done
 
