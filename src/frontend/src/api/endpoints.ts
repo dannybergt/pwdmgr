@@ -1,11 +1,23 @@
 import { api } from "./client";
-import type { KeyringWire, Me, SecretSummaryWire, SecretVersionWire, VaultWire } from "./types";
+import type { AdminPasswordReset, AdminUser, CreatedAdminUser, KeyringWire, Me, SecretSummaryWire, SecretVersionWire, VaultWire } from "./types";
 
 export const auth = {
   login: (tenantSlug: string, email: string, password: string) =>
     api<void>("POST", "/auth/login", { tenantSlug, email, password }),
   logout: () => api<void>("POST", "/auth/logout"),
-  me: () => api<Me>("GET", "/auth/me")
+  me: () => api<Me>("GET", "/auth/me"),
+  changePassword(currentPassword: string, newPassword: string) {
+    return api<void>("POST", "/auth/password", { currentPassword, newPassword });
+  }
+};
+
+export const admin = {
+  listUsers: () => api<AdminUser[]>("GET", "/admin/users"),
+  createUser: (email: string, displayName: string, role: "user" | "tenantAdmin") =>
+    api<CreatedAdminUser>("POST", "/admin/users", { email, displayName, role }),
+  setUserStatus: (id: string, status: "active" | "disabled") =>
+    api<AdminUser>("PATCH", `/admin/users/${id}`, { status }),
+  resetPassword: (id: string) => api<AdminPasswordReset>("POST", `/admin/users/${id}/password-reset`)
 };
 
 export const keyring = {
