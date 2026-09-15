@@ -4,6 +4,7 @@ using System.Threading.RateLimiting;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.HttpOverrides;
+using Pwdmgr.Api.Admin;
 using Pwdmgr.Api.Auth;
 using Pwdmgr.Api.Secrets;
 using Pwdmgr.Api.Vaults;
@@ -27,7 +28,7 @@ builder.Services.AddPwdmgrInfrastructure(builder.Configuration);
 builder.Services.Configure<AuthOptions>(builder.Configuration.GetSection(AuthOptions.SectionName));
 builder.Services.AddAuthentication(SessionAuthenticationHandler.SchemeName)
     .AddScheme<Microsoft.AspNetCore.Authentication.AuthenticationSchemeOptions, SessionAuthenticationHandler>(SessionAuthenticationHandler.SchemeName, null);
-builder.Services.AddAuthorization();
+builder.Services.AddPwdmgrAuthorization();
 
 builder.Services.AddSingleton<LoginThrottle>();
 
@@ -140,6 +141,7 @@ api.MapAuth();
 api.MapKeyring();
 api.MapVaults();
 api.MapSecrets();
+api.MapAdminUsers();
 
 await app.Services.InitializeDatabaseAsync();
 

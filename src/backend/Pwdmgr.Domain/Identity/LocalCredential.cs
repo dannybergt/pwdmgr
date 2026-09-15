@@ -17,4 +17,9 @@ public sealed class LocalCredential : TenantScopedEntity
 
     /// <summary>0 = no pepper applied. Incremented when a server-side pepper is introduced or rotated.</summary>
     public int PepperVersion { get; set; }
+
+    /// <summary>True for a server-generated one-time password (create or admin reset, ADR-0010)
+    /// until the user replaces it via <c>POST /auth/password</c>. Composed authorization policies
+    /// deny every route except <c>/auth/me</c> and <c>/auth/password</c> while this is set.</summary>
+    public bool MustChangePassword { get; set; }
 }

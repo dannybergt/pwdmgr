@@ -39,6 +39,8 @@ public sealed class AuthEndpointTests(ApiFactory factory) : IClassFixture<ApiFac
         Assert.Equal(factory.TenantId, body.TenantId);
         Assert.Equal(ApiFactory.Email, body.Email);
         Assert.Equal(ApiFactory.TenantSlug, body.TenantSlug);
+        Assert.Equal("tenantAdmin", body.Role);
+        Assert.False(body.MustChangePassword);
     }
 
     [Fact]

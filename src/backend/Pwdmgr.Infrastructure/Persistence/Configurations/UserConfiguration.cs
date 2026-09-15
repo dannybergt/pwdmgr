@@ -17,7 +17,12 @@ internal sealed class UserConfiguration : IEntityTypeConfiguration<User>
 
         builder.Property(u => u.Source).HasConversion<int>();
         builder.Property(u => u.Status).HasConversion<int>();
+        builder.Property(u => u.Role).HasConversion<int>().HasDefaultValue(TenantRole.User);
         builder.Property(u => u.ExternalId).HasMaxLength(User.ExternalIdMaxLength);
+
+        // ADR-0010: only the two roles that exist today; a corrupted or hand-written row cannot
+        // grant a role the application does not know how to interpret.
+        builder.ToTable(t => t.HasCheckConstraint("ck_users_role", "role IN (1,2)"));
 
         // citext: e-mail uniqueness and lookups are case-insensitive at the database level,
         // so "Alice@…" and "alice@…" cannot become two accounts in one tenant.

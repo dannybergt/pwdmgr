@@ -67,7 +67,10 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
         await using var context = database.CreateContext();
         await context.Database.MigrateAsync();
         var tenant = new Tenant { Id = Guid.NewGuid(), Slug = TenantSlug, DisplayName = "Acme" };
-        var user = new User { Id = Guid.NewGuid(), TenantId = tenant.Id, Source = UserSource.Local, Email = Email, DisplayName = "Alice" };
+        // TenantAdmin (ADR-0010): the fixture user doubles as the admin fixture for AdminUserTests
+        // and PasswordChangeTests; no route existing before slice #11 was admin-only, so every
+        // other test keeps passing unchanged.
+        var user = new User { Id = Guid.NewGuid(), TenantId = tenant.Id, Source = UserSource.Local, Email = Email, DisplayName = "Alice", Role = TenantRole.TenantAdmin };
         context.Tenants.Add(tenant);
         context.Users.Add(user);
         context.LocalCredentials.Add(new LocalCredential
