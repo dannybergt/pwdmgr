@@ -16,7 +16,7 @@ public sealed record LoginRequest(
 /// <summary><paramref name="NewPassword"/> is bounded 12..1024 server-side (ADR-0010); the client also runs its own strength check, but the server is the boundary that matters.</summary>
 public sealed record ChangePasswordRequest(
     [property: Required, StringLength(1024, MinimumLength = 1)] string CurrentPassword,
-    [property: Required, StringLength(1024, MinimumLength = 12)] string NewPassword);
+    [property: Required, StringLength(1024, MinimumLength = PasswordPolicy.MinimumLength)] string NewPassword);
 
 public sealed record MeResponse(Guid UserId, Guid TenantId, string TenantSlug, string Email, string DisplayName, string Role, bool MustChangePassword);
 
@@ -207,15 +207,19 @@ public static class AuthEndpoints
         }
 
         credential.MustChangePassword = false;
-        await db.SaveChangesAsync(cancellationToken);
 
         // Self change: only the *other* sessions of this user are revoked, so the request that
         // just changed the password keeps working without a re-login (unlike an admin reset,
         // which revokes all of them because the admin is not the one sitting at the keyboard).
+        // New hash and revocation commit together — a half-applied change would leave the old
+        // sessions alive behind a password the user believes rotated.
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
         var now = clock.GetUtcNow();
         await db.Sessions
             .Where(s => s.UserId == user.UserId && s.Id != user.SessionId && s.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, now), cancellationToken);
+        await tx.CommitAsync(cancellationToken);
 
         AuditLog.Resource(logger, "password_changed", tenant.TenantId, user.UserId, user.UserId);
         return Results.NoContent();

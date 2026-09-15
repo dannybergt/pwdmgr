@@ -110,26 +110,34 @@ tenant is bootstrapped once. The order matters:
    start. The bootstrap queries the `tenants` table; on a database with no schema yet the process
    exits instead of half-provisioning.
 2. **Start once with `BOOTSTRAP_*` set:** `BOOTSTRAP_ENABLED=true`, `BOOTSTRAP_TENANT_SLUG`,
-   `BOOTSTRAP_TENANT_DISPLAY_NAME`, `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` (see
-   `infra/compose/.env.example`). This runs in **any** environment, but only while `tenants` is
-   empty — a later start with the same values is a no-op, not a second tenant. The API logs the
-   tenant slug once; it never logs the e-mail or the password (grep-verified, SECURITY.md).
+   `BOOTSTRAP_TENANT_DISPLAY_NAME`, `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` (≥ 12
+   characters; see `infra/compose/.env.example`). **In the compose dev stack also set
+   `SEED_ENABLED=false`** — the seed is skipped only in the start that bootstraps; on the next
+   restart it would add its own `dev` tenant with the well-known dev password next to yours.
+   The bootstrap runs in **any** environment, but only while `tenants` is empty — a later start
+   with the same values is a no-op, not a second tenant. The API logs the tenant slug once; it
+   never logs the e-mail or the password (grep-verified, SECURITY.md).
+   *If the API restarts in a loop instead* (`docker compose ps` shows `Restarting`, Traefik 502):
+   `docker compose logs api` — either `Bootstrap:Enabled is true but …` (a variable is missing or
+   the password is too short) or `relation "tenants" does not exist` (step 1 skipped).
 3. **Sign in as the bootstrap admin** with `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD`.
-   Every route except `/auth/me` and `/auth/password` answers 403 until the forced password
-   change is done (`POST /auth/password`) — including `/admin/users` itself, so the bootstrap
-   admin cannot manage users before rotating the one-time env password. After that: enrol the
-   keyring (`PUT /me/keyring`), then use `POST /admin/users` to create further users — each gets
-   its own server-generated 20-character one-time password, returned exactly once in the
-   response body and never logged; hand it to the user out of band (screen/clipboard, ADR-0010
-   A6) and they go through the same forced-change flow on first sign-in.
+   Every route except `/api/v1/auth/me` and `/api/v1/auth/password` answers 403 until the forced
+   password change is done (`POST /api/v1/auth/password`) — including `/api/v1/admin/users`
+   itself, so the bootstrap admin cannot manage users before rotating the one-time env password.
+   After that: enrol the keyring (`PUT /api/v1/me/keyring`), then use `POST /api/v1/admin/users`
+   to create further users — each gets its own server-generated 20-character one-time password,
+   returned exactly once in the response body and never logged; hand it to the user out of band
+   (screen/clipboard, ADR-0010 A6) and they go through the same forced-change flow on first
+   sign-in.
 4. **Remove `BOOTSTRAP_*` from the environment** once the tenant exists. It is inert from that
    point on (the empty-tenants guard makes any further start a no-op), but a lingering one-time
    password in an env file is a finding a security review will flag (SECURITY.md residual).
 5. **Lost password recovery:** an admin resets a user's password with
-   `POST /admin/users/{id}/password-reset` (revokes all of that user's sessions, forces a change
-   again) — no psql required. If the *only* admin is locked out, the recipe is the same
-   `BOOTSTRAP_*` path against a **different** empty tenant, or a direct, reviewed SQL update on
-   this one (Constitution §17: no ad-hoc production data changes without a versioned script).
+   `POST /api/v1/admin/users/{id}/password-reset` (revokes all of that user's sessions, forces a
+   change again) — no psql required. If the *only* admin is locked out there is no API path (the
+   bootstrap is a no-op once any tenant exists): the fix is a versioned, reviewed SQL script that
+   promotes or re-enables a user (`UPDATE users SET role = 2, status = 1 WHERE id = …`), never an
+   ad-hoc statement (Constitution §17). Disabling a user revokes all of that user's sessions.
 
 ## Backup / restore
 
@@ -169,7 +177,7 @@ Pre-production. Once production exists:
 - [ ] How to rotate `PWDMGR_PEPPER` (requires re-hash on next login, not full re-encrypt). Not introduced yet (`pepper_version` = 0).
 - [ ] Session settings: `Auth__SessionTtl` (default 8 h, absolute), `Auth__CookieSecurePolicy` (`Always` default; only the plain-http dev stack uses `SameAsRequest`), `Auth__LoginRateLimitPermits`/`Window`/`LoginRateLimitPermitsPerClient`/`MaxConcurrentVerifications`, `Forwarded__KnownNetworks__0` (proxy CIDR; required behind Traefik for correct client addresses and `Secure` cookies). `Seed__Enabled`/`Seed__AdminPassword` are Development-only.
 - [ ] How to rotate `DOCKERHUB_TOKEN`.
-- [x] How to onboard a new tenant admin. First tenant: "First run" above (ADR-0010). Further users of an existing tenant: an existing `TenantAdmin` calls `POST /admin/users` (role `tenantAdmin` or `user`); the response carries a one-time password, shown once. `BOOTSTRAP_*` is only for the very first tenant of a deployment, never for a second one.
+- [x] How to onboard a new tenant admin. First tenant: "First run" above (ADR-0010). Further users of an existing tenant: an existing `TenantAdmin` calls `POST /api/v1/admin/users` (role `tenantAdmin` or `user`); the response carries a one-time password, shown once. `BOOTSTRAP_*` is only for the very first tenant of a deployment, never for a second one.
 - [ ] How to perform M-of-N recovery for a private vault.
 - [ ] How to revoke a Windows agent.
 - [ ] How to read the audit hash chain and detect tampering.

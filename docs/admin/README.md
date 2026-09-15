@@ -22,9 +22,9 @@ web admin page lands in a later slice; until then, the API itself is the interfa
   (`POST /api/v1/auth/password`) before any other route works for them, including admin routes
   if they were made a `tenantAdmin`.
 - **Disable / re-enable:** `PATCH /api/v1/admin/users/{id}` with `{ "status": "disabled" }` or
-  `{ "status": "active" }`. Disabling revokes nothing automatically beyond blocking new logins
-  and killing existing sessions on their next request (the session check re-reads status every
-  time). You cannot disable your own account this way, and you cannot disable or demote the
+  `{ "status": "active" }`. Disabling blocks new logins **and revokes every existing session of
+  that user** — re-enabling later does not bring an old (possibly stolen) session back; the user
+  signs in again. You cannot disable your own account this way, and you cannot disable or demote the
   **last** active `tenantAdmin` of the tenant — promote a second admin first.
 - **Change role:** same `PATCH`, with `{ "role": "user" }` or `{ "role": "tenantAdmin" }`. Same
   last-admin protection applies to demotion.

@@ -1,6 +1,7 @@
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using Pwdmgr.Application.Auth;
 using Pwdmgr.Domain.Identity;
 using Pwdmgr.Infrastructure.Persistence;
 
@@ -31,6 +32,14 @@ public sealed class BootstrapSeeder(PwdmgrDbContext db, TenantProvisioner provis
         if (string.IsNullOrWhiteSpace(bootstrap.TenantSlug) || string.IsNullOrWhiteSpace(bootstrap.AdminEmail) || string.IsNullOrEmpty(bootstrap.AdminPassword))
         {
             throw new InvalidOperationException("Bootstrap:Enabled is true but TenantSlug/AdminEmail/AdminPassword are not fully configured.");
+        }
+
+        // The bootstrap password is the only human-chosen password that is valid before its
+        // owner has ever signed in — the forced change protects nothing if a guessable value
+        // is taken over first. Same floor as POST /auth/password.
+        if (bootstrap.AdminPassword.Length < PasswordPolicy.MinimumLength)
+        {
+            throw new InvalidOperationException($"Bootstrap:AdminPassword must be at least {PasswordPolicy.MinimumLength} characters.");
         }
 
         var tenant = provisioner.CreateTenant(Guid.NewGuid(), bootstrap.TenantSlug, string.IsNullOrWhiteSpace(bootstrap.TenantDisplayName) ? bootstrap.TenantSlug : bootstrap.TenantDisplayName);

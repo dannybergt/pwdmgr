@@ -12,7 +12,7 @@ namespace Pwdmgr.Api.Admin;
 public sealed record AdminUserDto(Guid Id, string Email, string DisplayName, string Role, string Status, DateTimeOffset CreatedAt, bool HasKeyring);
 
 public sealed record CreateAdminUserRequest(
-    [property: Required, StringLength(User.EmailMaxLength, MinimumLength = 3)] string Email,
+    [property: Required, EmailAddress, StringLength(User.EmailMaxLength, MinimumLength = 3)] string Email,
     [property: Required, StringLength(User.DisplayNameMaxLength, MinimumLength = 1)] string DisplayName,
     [property: Required] string Role);
 
@@ -33,7 +33,7 @@ public sealed record PasswordResetDto(Guid Id, string NewPassword);
 public static class AdminUserEndpoints
 {
     // 56 unambiguous characters (0,1,I,l,O,o excluded): 20 chars ≈ 116 bits of entropy.
-    private const string PasswordAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz";
+    private const string PasswordAlphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz"; // gitleaks:allow — character set, not a credential
     private const int PasswordLength = 20;
 
     public static RouteGroupBuilder MapAdminUsers(this RouteGroupBuilder api)
@@ -108,7 +108,8 @@ public static class AdminUserEndpoints
         }
 
         AuditLog.Resource(loggerFactory.CreateLogger("Pwdmgr.Audit.Auth"), "user_created", tenant.TenantId, admin.UserId, user.Id);
-        return Results.Created($"/api/v1/admin/users/{user.Id}", new CreatedUserDto(user.Id, user.Email, user.DisplayName, RoleName(role), password));
+        // No Location: there is no GET /admin/users/{id} (the list is the read model).
+        return Results.Created((string?)null, new CreatedUserDto(user.Id, user.Email, user.DisplayName, RoleName(role), password));
     }
 
     private static async Task<IResult> PatchAsync(
@@ -117,6 +118,7 @@ public static class AdminUserEndpoints
         ICurrentUser admin,
         ICurrentTenant tenant,
         PwdmgrDbContext db,
+        TimeProvider clock,
         ILoggerFactory loggerFactory,
         CancellationToken cancellationToken)
     {
@@ -156,6 +158,15 @@ public static class AdminUserEndpoints
             return Results.ValidationProblem(new Dictionary<string, string[]> { ["body"] = ["status or role is required"] });
         }
 
+        // Every patch runs under the per-tenant advisory lock, in one transaction, and reads
+        // the target row only after taking the lock: two admins demoting/disabling each other
+        // in parallel cannot both observe ">= 1 other admin", and a target promoted by a
+        // concurrent request cannot slip past the count as a stale "plain user" (reviewer
+        // finding on the unlocked path). Admin writes are rare, one lock per tenant is cheap.
+        // hashtext() takes text, not uuid.
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({tenant.TenantId.ToString()}))", cancellationToken);
+
         // The tenant query filter makes a foreign id indistinguishable from a missing one.
         var user = await db.Users.SingleOrDefaultAsync(u => u.Id == id, cancellationToken);
         if (user is null)
@@ -163,31 +174,31 @@ public static class AdminUserEndpoints
             return Results.NotFound();
         }
 
-        var touchesAdminStatus = user.Role == TenantRole.TenantAdmin && (newStatus == UserStatus.Disabled || newRole == TenantRole.User);
-        if (touchesAdminStatus)
+        var removesAnAdmin = user.Role == TenantRole.TenantAdmin && (newStatus == UserStatus.Disabled || newRole == TenantRole.User);
+        if (removesAnAdmin)
         {
-            // Count + update under a per-tenant advisory lock, in one transaction: two admins
-            // demoting/disabling each other in parallel cannot both observe ">= 1 other admin"
-            // and both succeed (ADR-0010 K-9/m4). hashtext() takes text, not uuid.
-            await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
-            await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({tenant.TenantId.ToString()}))", cancellationToken);
-
             var otherActiveAdmins = await db.Users.CountAsync(
                 u => u.Id != id && u.Role == TenantRole.TenantAdmin && u.Status == UserStatus.Active, cancellationToken);
             if (otherActiveAdmins < 1)
             {
                 return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "At least one active tenant admin must remain");
             }
+        }
 
-            ApplyPatch(user, newStatus, newRole);
-            await db.SaveChangesAsync(cancellationToken);
-            await tx.CommitAsync(cancellationToken);
-        }
-        else
+        ApplyPatch(user, newStatus, newRole);
+        await db.SaveChangesAsync(cancellationToken);
+
+        if (newStatus == UserStatus.Disabled)
         {
-            ApplyPatch(user, newStatus, newRole);
-            await db.SaveChangesAsync(cancellationToken);
+            // Disable is containment: a session the admin believes dead must not come back on
+            // re-enable (ResolveAsync only blocks disabled users, it does not end their sessions).
+            var now = clock.GetUtcNow();
+            await db.Sessions
+                .Where(s => s.UserId == id && s.RevokedAt == null)
+                .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, now), cancellationToken);
         }
+
+        await tx.CommitAsync(cancellationToken);
 
         var logger = loggerFactory.CreateLogger("Pwdmgr.Audit.Auth");
         if (newStatus is not null)
@@ -228,7 +239,7 @@ public static class AdminUserEndpoints
 
         if (user.Status != UserStatus.Active)
         {
-            return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "User is disabled; enable first");
+            return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "User is not active; enable first");
         }
 
         var credential = await db.LocalCredentials.SingleAsync(c => c.UserId == id, cancellationToken);
@@ -248,12 +259,15 @@ public static class AdminUserEndpoints
         // Admin reset: every session of that user, unlike a self-service change (K-9). The
         // keyring stays untouched — the login password and the vault passphrase are independent
         // (A2), so the user's vaults still unlock with their existing keyring after this reset.
+        // Revocation and the new hash commit together.
+        await using var tx = await db.Database.BeginTransactionAsync(cancellationToken);
         var now = clock.GetUtcNow();
         await db.Sessions
             .Where(s => s.UserId == id && s.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, now), cancellationToken);
 
         await db.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
 
         AuditLog.Resource(loggerFactory.CreateLogger("Pwdmgr.Audit.Auth"), "password_reset", tenant.TenantId, admin.UserId, id);
         return Results.Ok(new PasswordResetDto(id, password));

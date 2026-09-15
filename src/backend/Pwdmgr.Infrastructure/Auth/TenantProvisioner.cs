@@ -16,7 +16,9 @@ public sealed class TenantProvisioner(PwdmgrDbContext db, IPasswordHasher hasher
 {
     public Tenant CreateTenant(Guid id, string slug, string displayName)
     {
-        var tenant = new Tenant { Id = id, Slug = slug, DisplayName = displayName };
+        // Slug and e-mail are looked up by exact (citext) match on login and in the throttle key;
+        // stray whitespace or case in the slug would create a second, unreachable identity.
+        var tenant = new Tenant { Id = id, Slug = slug.Trim().ToLowerInvariant(), DisplayName = displayName.Trim() };
         db.Tenants.Add(tenant);
         return tenant;
     }
@@ -29,8 +31,8 @@ public sealed class TenantProvisioner(PwdmgrDbContext db, IPasswordHasher hasher
             Id = userId,
             TenantId = tenantId,
             Source = UserSource.Local,
-            Email = email,
-            DisplayName = displayName,
+            Email = email.Trim(),
+            DisplayName = displayName.Trim(),
             Role = role
         };
         db.Users.Add(user);

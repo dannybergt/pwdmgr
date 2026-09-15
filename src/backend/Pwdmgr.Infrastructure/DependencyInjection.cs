@@ -53,7 +53,9 @@ public static class DependencyInjection
         }
 
         // ADR-0010: bootstrap before the dev seed, and skip the seed when the bootstrap created a
-        // tenant in this very start — a stack with both enabled stays deterministic (one tenant).
+        // tenant in this very start — the bootstrapping start is deterministic (one tenant); a
+        // later restart with the seed still enabled adds the seed tenant (OPERATIONS.md says to
+        // set SEED_ENABLED=false when bootstrapping the compose stack).
         var bootstrapped = await scope.ServiceProvider.GetRequiredService<BootstrapSeeder>().RunAsync(cancellationToken);
 
         var seed = scope.ServiceProvider.GetRequiredService<IOptions<SeedOptions>>().Value;

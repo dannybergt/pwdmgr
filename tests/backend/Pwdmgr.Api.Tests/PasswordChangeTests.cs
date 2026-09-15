@@ -73,7 +73,7 @@ public sealed class PasswordChangeTests(ApiFactory factory) : IClassFixture<ApiF
         PostgresDatabase.SkipUnlessConfigured();
         using var client = await factory.CreateAuthenticatedClientAsync($"picky-{Guid.NewGuid():N}@example.test");
 
-        var tooShort = await client.PostAsJsonAsync(ChangePassword, new ChangePasswordRequest(ApiFactory.Password, "short1234567"[..11]), TestContext.Current.CancellationToken);
+        var tooShort = await client.PostAsJsonAsync(ChangePassword, new ChangePasswordRequest(ApiFactory.Password, "short1234567"[..11]), TestContext.Current.CancellationToken); // gitleaks:allow — length-boundary fixture
         Assert.Equal(HttpStatusCode.BadRequest, tooShort.StatusCode);
 
         var same = await client.PostAsJsonAsync(ChangePassword, new ChangePasswordRequest(ApiFactory.Password, ApiFactory.Password), TestContext.Current.CancellationToken);
