@@ -30,7 +30,8 @@ describe("App router (router reading A)", () => {
     );
     render(<App />);
     expect(await screen.findByRole("heading", { name: "Set a new password" })).toBeInTheDocument();
-    expect(window.location.pathname).toBe("/password");
+    // navigate() runs in a passive effect after the first commit — wait for it instead of reading synchronously.
+    await waitFor(() => expect(window.location.pathname).toBe("/password"));
   });
 
   it("a tenant admin reaches /admin while the vault is still locked", async () => {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdminUser, Me } from "../api/types";
 import { AdminPage } from "./AdminPage";
 
@@ -34,6 +34,9 @@ function mockFetch(handler: (url: string, method: string, init?: RequestInit) =>
   return spy;
 }
 
+// Disable and Reset ask for confirmation (irreversible: they end the user's sessions); jsdom
+// has no confirm(), so answer "yes" here and assert the question is asked where it matters.
+beforeEach(() => vi.stubGlobal("confirm", vi.fn(() => true)));
 afterEach(() => vi.unstubAllGlobals());
 
 describe("AdminPage", () => {

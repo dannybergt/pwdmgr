@@ -29,15 +29,21 @@ function watchRequests(page: Page, into: Request[]): void {
   });
 }
 
-async function watchResponseBodies(page: Page, into: string[]): Promise<void> {
+// Every body read is kept as a pending promise so the assertions below can await them all:
+// a response that arrives late (the /auth/me re-read, the keyring load) must not be missed.
+function watchResponseBodies(page: Page, into: string[], pending: Promise<void>[]): void {
   page.on("response", (response: Response) => {
     if (!response.url().includes("/api/")) {
       return;
     }
-    response
-      .text()
-      .then((body) => into.push(body))
-      .catch(() => undefined);
+    pending.push(
+      response.text().then(
+        (body) => {
+          into.push(body);
+        },
+        () => undefined
+      )
+    );
   });
 }
 
@@ -55,7 +61,8 @@ test("admin creates a user; the user is forced to change their one-time password
   const adminRequests: Request[] = [];
   const adminResponseBodies: string[] = [];
   watchRequests(adminPage, adminRequests);
-  await watchResponseBodies(adminPage, adminResponseBodies);
+  const adminPending: Promise<void>[] = [];
+  watchResponseBodies(adminPage, adminResponseBodies, adminPending);
 
   await login(adminPage, adminEmail, adminPassword);
   // Either enrolment or unlock, depending on prior e2e runs against this volume — the Admin
@@ -83,7 +90,8 @@ test("admin creates a user; the user is forced to change their one-time password
   const bobRequests: Request[] = [];
   const bobResponseBodies: string[] = [];
   watchRequests(bobPage, bobRequests);
-  await watchResponseBodies(bobPage, bobResponseBodies);
+  const bobPending: Promise<void>[] = [];
+  watchResponseBodies(bobPage, bobResponseBodies, bobPending);
   const consoleErrors: string[] = [];
   bobPage.on("console", (message) => {
     if (message.type() === "error") {
@@ -112,10 +120,12 @@ test("admin creates a user; the user is forced to change their one-time password
 
   // --- the one-time password: exactly one response body, and no request except the two where
   //     it legitimately plays the role of "the current login password" ---
+  await Promise.allSettled([...adminPending, ...bobPending]);
   const allRequests = [...adminRequests, ...bobRequests];
   const allResponseBodies = [...adminResponseBodies, ...bobResponseBodies];
   const responsesWithPassword = allResponseBodies.filter((body) => body.includes(oneTimePassword));
-  expect(responsesWithPassword).toHaveLength(1);
+  // Assert on the count, not the array: a failure must not print response bodies into the CI log.
+  expect(responsesWithPassword.length).toBe(1);
 
   for (const request of allRequests) {
     const body = request.postData() ?? "";
@@ -123,6 +133,7 @@ test("admin creates a user; the user is forced to change their one-time password
       expect([`${baseUrl}/api/v1/auth/login`, `${baseUrl}/api/v1/auth/password`]).toContain(request.url());
     }
     expect(request.url()).not.toContain(oneTimePassword);
+    expect(Object.values(request.headers()).join("\n")).not.toContain(oneTimePassword);
   }
 
   await adminContext.close();

@@ -5,7 +5,7 @@ import type { Me } from "../api/types";
 import { MIN_PASSPHRASE_LENGTH } from "../app/passphraseRules";
 
 /**
- * Forced or voluntary login-password change (ADR-0010). The server is the boundary that
+ * Forced login-password change (ADR-0010); a voluntary change has no entry point yet. The server is the boundary that
  * matters (12..1024 chars); the client also runs the zxcvbn-backed policy so a weak password
  * never leaves the browser only to bounce back. A 400 (wrong current password) renders inline
  * and keeps the session — it is not a 401, so `onUnauthorized` never fires and nobody is logged
@@ -26,7 +26,8 @@ export function ChangePasswordPage({ me, onChanged, onLogout }: { me: Me; onChan
     const { passphraseProblem } = await import("../app/passphrasePolicy");
     const problem = passphraseProblem(newPassword, [me.email, me.displayName, me.tenantSlug, me.email.split("@")[0] ?? ""]);
     if (problem) {
-      setError(problem);
+      // Same policy as the vault passphrase; this page is about the login password, so say so.
+      setError(problem.replaceAll("passphrase", "password"));
       return;
     }
     if (newPassword !== confirm) {
@@ -40,9 +41,17 @@ export function ChangePasswordPage({ me, onChanged, onLogout }: { me: Me; onChan
       setCurrentPassword("");
       setNewPassword("");
       setConfirm("");
-      onChanged(await auth.me());
     } catch (e) {
       setError(describeError(e));
+      setBusy(false);
+      return;
+    }
+    try {
+      onChanged(await auth.me());
+    } catch {
+      // The change went through; only the re-read failed. Reloading re-reads /auth/me and
+      // routes on the fresh flag instead of leaving the user with stale "must change" state.
+      window.location.reload();
     } finally {
       setBusy(false);
     }

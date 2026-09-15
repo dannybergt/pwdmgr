@@ -1,6 +1,7 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { ApiError } from "../api/client";
 import { auth } from "../api/endpoints";
+import { navigate } from "../app/router";
 import type { Me } from "../api/types";
 import { type AdminRole, type AdminUser, type OneTimePassword, createUser, listUsers, resetPassword, setUserStatus } from "../app/adminFlow";
 
@@ -26,6 +27,21 @@ export function AdminPage({ me, onLogout }: { me: Me; onLogout: () => void }) {
     }
   }, []);
 
+  // The one-time password is not meant to sit on an unattended screen: it clears itself after
+  // five minutes and as soon as the tab is hidden. It stays copyable while shown.
+  useEffect(() => {
+    if (!reveal) return;
+    const timer = setTimeout(() => setReveal(null), 5 * 60_000);
+    const onHide = () => {
+      if (document.visibilityState === "hidden") setReveal(null);
+    };
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onHide);
+    };
+  }, [reveal]);
+
   useEffect(() => {
     void reload();
   }, [reload]);
@@ -49,6 +65,7 @@ export function AdminPage({ me, onLogout }: { me: Me; onLogout: () => void }) {
   }
 
   async function toggleStatus(user: AdminUser) {
+    if (user.status === "active" && !window.confirm(`Disable ${user.email}? Their sessions end immediately.`)) return;
     setError(null);
     try {
       await setUserStatus(user.id, user.status === "active" ? "disabled" : "active");
@@ -59,11 +76,12 @@ export function AdminPage({ me, onLogout }: { me: Me; onLogout: () => void }) {
   }
 
   async function reset(user: AdminUser) {
+    if (!window.confirm(`Reset the password of ${user.email}? All their sessions end immediately.`)) return;
     setError(null);
     try {
       setReveal(await resetPassword(user.id, user.email));
-    } catch {
-      setError("Could not reset the password.");
+    } catch (e) {
+      setError(e instanceof ApiError && e.status === 409 ? "Enable the user first." : "Could not reset the password.");
     }
   }
 
@@ -89,6 +107,7 @@ export function AdminPage({ me, onLogout }: { me: Me; onLogout: () => void }) {
           <h1>Users</h1>
         </div>
         <div className="actions">
+          <button type="button" className="secondary" onClick={() => navigate("/unlock")}>Vault</button>
           <button type="button" className="secondary" onClick={logout}>Sign out</button>
         </div>
       </header>
@@ -125,7 +144,9 @@ export function AdminPage({ me, onLogout }: { me: Me; onLogout: () => void }) {
                     <button type="button" className="secondary" onClick={() => toggleStatus(user)}>
                       {user.status === "active" ? "Disable" : "Enable"}
                     </button>
-                    <button type="button" className="secondary" onClick={() => reset(user)}>Reset password</button>
+                    {user.status === "active" && (
+                      <button type="button" className="secondary" onClick={() => reset(user)}>Reset password</button>
+                    )}
                   </span>
                 )}
               </li>
