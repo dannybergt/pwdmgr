@@ -75,8 +75,12 @@ namespace Pwdmgr.Infrastructure.Persistence.Migrations
             // recipient becomes an Owner row — the only role that existed pre-#12 — so
             // AccessibleVaults (now member ⋈ vault ⋈ wrapped key) sees exactly the same vaults
             // it did before, plus a role. DISTINCT ON collapses a recipient who holds several
-            // key versions to one row; ON CONFLICT tolerates a re-run seeing rows already
-            // present (the migration itself only runs once, per __EFMigrationsHistory).
+            // key versions to one row. ON CONFLICT makes the statement reusable as the
+            // post-deploy catch-up for vaults an old instance created after the migration ran
+            // (OPERATIONS.md); inside the migration itself the table is always empty.
+            // Deckel (§9): one INSERT … SELECT over all of wrapped_keys, no batches — fine while
+            // no production database exists (rows: dev seed only, ADR-0011 point 6); the day a
+            // production wrapped_keys table exists, this moves to a batched, throttled script.
             migrationBuilder.Sql("""
                 INSERT INTO vault_members (id, tenant_id, vault_id, user_id, role, granted_by, created_at, updated_at)
                 SELECT DISTINCT ON (wk.tenant_id, wk.resource_id, wk.recipient_id)

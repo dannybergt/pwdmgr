@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Pwdmgr.Application.Auth;
 using Pwdmgr.Domain.Crypto;
 using Pwdmgr.Domain.Identity;
@@ -126,7 +127,7 @@ public static class VaultMemberEndpoints
             return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "already a member");
         }
 
-        Auth.AuditLog.Resource(loggerFactory.CreateLogger("Pwdmgr.Audit.Vault"), "member_added", tenant.TenantId, user.UserId, member.Id);
+        Auth.AuditLog.Membership(loggerFactory.CreateLogger("Pwdmgr.Audit.Vault"), "member_added", tenant.TenantId, user.UserId, vaultId, recipient.Id, role.ToApiString());
         return Results.Created($"/api/v1/vaults/{vaultId}/members/{recipient.Id}", new VaultMemberDto(recipient.Id, recipient.Email, recipient.DisplayName, role.ToApiString()));
     }
 
@@ -148,6 +149,7 @@ public static class VaultMemberEndpoints
             return VaultAccess.Forbidden("Owner role required to change a member's role");
         }
 
+        await using var tx = await LockVaultAsync(db, vaultId, cancellationToken);
         var row = await db.VaultMembers
             .Where(m => m.VaultId == vaultId && m.UserId == userId)
             .Join(db.Users, m => m.UserId, u => u.Id, (m, u) => new { Member = m, u.Email, u.DisplayName })
@@ -165,8 +167,9 @@ public static class VaultMemberEndpoints
         row.Member.Role = role;
         row.Member.UpdatedAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
 
-        Auth.AuditLog.Resource(loggerFactory.CreateLogger("Pwdmgr.Audit.Vault"), "member_role_changed", tenant.TenantId, user.UserId, row.Member.Id);
+        Auth.AuditLog.Membership(loggerFactory.CreateLogger("Pwdmgr.Audit.Vault"), "member_role_changed", tenant.TenantId, user.UserId, vaultId, userId, role.ToApiString());
         return Results.Ok(new VaultMemberDto(userId, row.Email, row.DisplayName, role.ToApiString()));
     }
 
@@ -185,6 +188,7 @@ public static class VaultMemberEndpoints
             return VaultAccess.Forbidden("Owner role required to remove another member");
         }
 
+        await using var tx = await LockVaultAsync(db, vaultId, cancellationToken);
         var member = await db.VaultMembers.SingleOrDefaultAsync(m => m.VaultId == vaultId && m.UserId == userId, cancellationToken);
         if (member is null)
         {
@@ -193,8 +197,9 @@ public static class VaultMemberEndpoints
 
         if (member.Role == VaultRole.Owner && !await AnotherOwnerExistsAsync(db, vaultId, userId, cancellationToken))
         {
-            // A shared vault must never end up with nobody who can manage it (ADR-0011 §42);
-            // a personal vault's sole Owner never reaches this branch — nobody else can be a member of it.
+            // A shared vault must never end up with nobody who can manage it (ADR-0011 §42).
+            // A personal vault's sole Owner lands here on self-leave and gets 409 as well —
+            // deliberate: there is no vault deletion yet, so leaving would orphan it.
             return Results.Problem(statusCode: StatusCodes.Status409Conflict, title: "cannot remove the last owner");
         }
 
@@ -204,12 +209,28 @@ public static class VaultMemberEndpoints
         db.VaultMembers.Remove(member);
         db.WrappedKeys.RemoveRange(wraps);
         await db.SaveChangesAsync(cancellationToken);
+        await tx.CommitAsync(cancellationToken);
 
         // No key rotation here (Deckel, SECURITY.md residual): the removed member's wrapped keys
         // are gone, but anyone who cached the raw vault key before removal is not cut off by
         // this alone — lifting that needs Vault.KeyVersion rotation, a later slice.
-        Auth.AuditLog.Resource(loggerFactory.CreateLogger("Pwdmgr.Audit.Vault"), isSelf ? "member_left" : "member_removed", tenant.TenantId, user.UserId, member.Id);
+        Auth.AuditLog.Membership(loggerFactory.CreateLogger("Pwdmgr.Audit.Vault"), isSelf ? "member_left" : "member_removed", tenant.TenantId, user.UserId, vaultId, userId, null);
         return Results.NoContent();
+    }
+
+    /// <summary>
+    /// Check + mutation of the owner set run under a per-vault advisory lock in one transaction:
+    /// two owners removing/demoting each other (or one owner leaving while demoting themselves)
+    /// in parallel cannot both observe "another owner exists" — same pattern as the last-admin
+    /// guard in <see cref="Admin.AdminUserEndpoints"/>. Adding a member cannot break the
+    /// invariant and stays outside the lock (Deckel: once key rotation exists, AddAsync's read of
+    /// <c>KeyVersion</c> belongs under it too). hashtext() takes text, not uuid.
+    /// </summary>
+    private static async Task<IDbContextTransaction> LockVaultAsync(PwdmgrDbContext db, Guid vaultId, CancellationToken cancellationToken)
+    {
+        var tx = await db.Database.BeginTransactionAsync(cancellationToken);
+        await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock(hashtext({vaultId.ToString()}))", cancellationToken);
+        return tx;
     }
 
     private static Task<bool> AnotherOwnerExistsAsync(PwdmgrDbContext db, Guid vaultId, Guid excludingUserId, CancellationToken cancellationToken) =>
