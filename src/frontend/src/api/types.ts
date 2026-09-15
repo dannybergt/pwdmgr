@@ -50,6 +50,21 @@ export interface VaultWire {
   cryptoVersion: number;
   keyVersion: number;
   wrappedVaultKey: string;
+  role: string;
+}
+
+export interface VaultMemberWire {
+  userId: string;
+  email: string;
+  displayName: string;
+  role: string;
+}
+
+export interface UserLookupWire {
+  userId: string;
+  email: string;
+  displayName: string;
+  publicKey: string;
 }
 
 export interface SecretSummaryWire {

@@ -15,7 +15,7 @@ import {
   vaultKeyContext,
   wrapKeyForPublicKey
 } from "../crypto/keyring";
-import type { UnlockedState, UnlockedVault } from "../session/vaultSession";
+import type { UnlockedState, UnlockedVault, VaultRole, VaultType } from "../session/vaultSession";
 
 function toWire(record: KeyringRecord): KeyringWire {
   return {
@@ -37,15 +37,35 @@ function fromWire(wire: KeyringWire): KeyringRecord {
   };
 }
 
-function vaultNameAad(tenantId: string, vaultId: string): Bytes {
+export function vaultNameAad(tenantId: string, vaultId: string): Bytes {
   return utf8Encode(`vault-name|${tenantId}|${vaultId}|v${CRYPTO_VERSION}`);
+}
+
+function parseVaultType(type: string): VaultType {
+  return type === "shared" ? "shared" : "personal";
+}
+
+function parseVaultRole(role: string): VaultRole {
+  return role === "owner" || role === "editor" || role === "viewer" ? role : "viewer";
 }
 
 /** Enrolment: keyring, then a personal vault whose key is wrapped for the user's own public key. */
 export async function enrolAndCreateVault(passphrase: string, me: Me): Promise<UnlockedState> {
   const { record, unlocked } = await enrol(passphrase, me.userId, KDF_DEFAULT);
   await keyringApi.enrol(toWire(record));
-  return { me, keyring: unlocked, vault: await createPersonalVault(me, unlocked) };
+  const vault = await createPersonalVault(me, unlocked);
+  return { me, keyring: unlocked, vaults: [vault], activeVaultId: vault.id };
+}
+
+async function createVault(me: Me, unlocked: UnlockedKeyring, type: VaultType, name: string): Promise<UnlockedVault> {
+  const vaultId = crypto.randomUUID();
+  const rawVaultKey = generateVaultKey();
+  const vaultKey = await importVaultKey(rawVaultKey);
+  const wrapped = await wrapKeyForPublicKey(rawVaultKey, unlocked.publicKey, vaultKeyContext(me.tenantId, vaultId, me.userId));
+  rawVaultKey.fill(0);
+  const nameCiphertext = await aeadSeal(vaultKey, utf8Encode(name), vaultNameAad(me.tenantId, vaultId));
+  await vaultsApi.create(vaultId, type, toBase64(nameCiphertext), toBase64(wrapped));
+  return { id: vaultId, type, role: "owner", status: "open", name, key: vaultKey, wrappedVaultKey: wrapped };
 }
 
 /**
@@ -53,29 +73,59 @@ export async function enrolAndCreateVault(passphrase: string, me: Me): Promise<U
  * without a vault. Unlock therefore creates the missing personal vault instead of leaving the
  * account stuck — the keyring is already open at that point, so the wrap is possible.
  */
-export async function createPersonalVault(me: Me, unlocked: UnlockedKeyring): Promise<UnlockedVault> {
-  const vaultId = crypto.randomUUID();
-  const rawVaultKey = generateVaultKey();
-  const vaultKey = await importVaultKey(rawVaultKey);
-  const wrapped = await wrapKeyForPublicKey(rawVaultKey, unlocked.publicKey, vaultKeyContext(me.tenantId, vaultId, me.userId));
-  rawVaultKey.fill(0);
-  const nameCiphertext = await aeadSeal(vaultKey, utf8Encode("Personal"), vaultNameAad(me.tenantId, vaultId));
-  await vaultsApi.create(vaultId, toBase64(nameCiphertext), toBase64(wrapped));
-  return { id: vaultId, name: "Personal", key: vaultKey };
+export function createPersonalVault(me: Me, unlocked: UnlockedKeyring): Promise<UnlockedVault> {
+  return createVault(me, unlocked, "personal", "Personal");
 }
 
-/** Unlock: derive the KEK, open the private key, unwrap the first vault (or create it). Throws KeyringError on a wrong passphrase — before any network call. */
+/** "New shared vault": a fresh vault of type `shared`, the creator is its first Owner (ADR-0011). */
+export function createSharedVault(me: Me, unlocked: UnlockedKeyring, name: string): Promise<UnlockedVault> {
+  return createVault(me, unlocked, "shared", name);
+}
+
+function unreadableVault(wire: VaultWire): UnlockedVault {
+  let wrappedVaultKey: Bytes;
+  try {
+    wrappedVaultKey = fromBase64(wire.wrappedVaultKey);
+  } catch {
+    wrappedVaultKey = new Uint8Array(0) as Bytes;
+  }
+  return {
+    id: wire.id,
+    type: parseVaultType(wire.type),
+    role: parseVaultRole(wire.role),
+    status: "unreadable",
+    name: "(cannot be opened on this device)",
+    key: null,
+    wrappedVaultKey
+  };
+}
+
+/**
+ * Unlock: derive the KEK, open the private key (the only step whose failure means "wrong
+ * passphrase" — `KeyringError`, thrown before any per-vault work), then open every vault in
+ * parallel with `Promise.allSettled` so one poisoned or corrupt vault can never lock a user out
+ * of the others `[K-4]`. If no `personal` vault is among them (empty list, or an enrolment whose
+ * second step never ran and was never followed by a share) a fresh one is created, exactly as
+ * before `[R-5]`.
+ */
 export async function unlockWithPassphrase(passphrase: string, me: Me, wire: KeyringWire, vaultList: VaultWire[]): Promise<UnlockedState> {
   const unlocked = await unlockKeyring(passphrase, me.userId, fromWire(wire));
-  const first = vaultList[0];
-  const vault = first ? await openVault(first, me, unlocked) : await createPersonalVault(me, unlocked);
-  return { me, keyring: unlocked, vault };
+  const settled = await Promise.allSettled(vaultList.map((v) => openVault(v, me, unlocked)));
+  const vaults: UnlockedVault[] = settled.map((result, i) => (result.status === "fulfilled" ? result.value : unreadableVault(vaultList[i]!)));
+  if (!vaults.some((v) => v.type === "personal")) {
+    vaults.push(await createPersonalVault(me, unlocked));
+  }
+  const active = vaults.find((v) => v.status === "open") ?? vaults[0]!;
+  return { me, keyring: unlocked, vaults, activeVaultId: active.id };
 }
 
 export async function openVault(wire: VaultWire, me: Me, unlocked: UnlockedKeyring): Promise<UnlockedVault> {
-  const rawVaultKey = await unwrapKeyWithPrivateKey(fromBase64(wire.wrappedVaultKey), unlocked, vaultKeyContext(me.tenantId, wire.id, me.userId));
+  const type = parseVaultType(wire.type);
+  const role = parseVaultRole(wire.role);
+  const wrappedVaultKey = fromBase64(wire.wrappedVaultKey);
+  const rawVaultKey = await unwrapKeyWithPrivateKey(wrappedVaultKey, unlocked, vaultKeyContext(me.tenantId, wire.id, me.userId));
   const key = await importVaultKey(rawVaultKey);
   rawVaultKey.fill(0);
   const name = utf8Decode(await aeadOpen(key, fromBase64(wire.nameCiphertext), vaultNameAad(me.tenantId, wire.id)));
-  return { id: wire.id, name, key };
+  return { id: wire.id, type, role, status: "open", name, key, wrappedVaultKey };
 }

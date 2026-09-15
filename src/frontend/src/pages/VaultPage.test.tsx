@@ -1,0 +1,107 @@
+// @vitest-environment jsdom
+import { render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Me } from "../api/types";
+import { KDF_MINIMUM } from "../crypto/kdf";
+import { enrol, generateVaultKey, importVaultKey } from "../crypto/keyring";
+import type { UnlockedState, UnlockedVault } from "../session/vaultSession";
+import { VaultPage } from "./VaultPage";
+
+const me: Me = { userId: "8d1b6a9c-0000-4000-8000-000000000001", tenantId: "t", tenantSlug: "dev", email: "alice@example.test", displayName: "Alice" };
+
+afterEach(() => vi.unstubAllGlobals());
+
+function stubEmptyApi() {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/secrets")) {
+        return new Response("[]", { status: 200 });
+      }
+      if (url.includes("/members")) {
+        return new Response("[]", { status: 200 });
+      }
+      return new Response("{}", { status: 200 });
+    })
+  );
+}
+
+async function vaultOf(overrides: Partial<UnlockedVault>): Promise<UnlockedVault> {
+  const raw = generateVaultKey();
+  const key = await importVaultKey(raw);
+  return {
+    id: "vault-1",
+    type: "personal",
+    role: "owner",
+    status: "open",
+    name: "Personal",
+    key,
+    wrappedVaultKey: new Uint8Array(92),
+    ...overrides
+  };
+}
+
+async function stateWith(vaults: UnlockedVault[], activeVaultId?: string): Promise<UnlockedState> {
+  const { unlocked } = await enrol("state builder passphrase", me.userId, KDF_MINIMUM);
+  return { me, keyring: unlocked, vaults, activeVaultId: activeVaultId ?? vaults[0]!.id };
+}
+
+describe("VaultPage role-based controls", () => {
+  it("an Owner sees the create-secret form (Save button)", async () => {
+    stubEmptyApi();
+    const vault = await vaultOf({ role: "owner" });
+    const state = await stateWith([vault]);
+    render(<VaultPage state={state} onLock={vi.fn()} onLogout={vi.fn()} />);
+    await screen.findByRole("heading", { name: "Secrets" });
+    expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
+  }, 30_000);
+
+  it("a Viewer sees no create-secret form and no sharing controls, only the read-only member list", async () => {
+    stubEmptyApi();
+    const vault = await vaultOf({ type: "shared", role: "viewer", name: "Team" });
+    const state = await stateWith([vault]);
+    render(<VaultPage state={state} onLock={vi.fn()} onLogout={vi.fn()} />);
+    await screen.findByRole("heading", { name: "Secrets" });
+    expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Look up" })).not.toBeInTheDocument();
+    // Read-only member list is still allowed for any member (ADR-0011).
+    expect(await screen.findByRole("list", { name: "Members" })).toBeInTheDocument();
+  }, 30_000);
+
+  it("an Owner of a shared vault sees the sharing form", async () => {
+    stubEmptyApi();
+    const vault = await vaultOf({ type: "shared", role: "owner", name: "Team" });
+    const state = await stateWith([vault]);
+    render(<VaultPage state={state} onLock={vi.fn()} onLogout={vi.fn()} />);
+    expect(await screen.findByRole("button", { name: "Look up" })).toBeInTheDocument();
+  }, 30_000);
+
+  it("shows a vault selector once there is more than one vault", async () => {
+    stubEmptyApi();
+    const personal = await vaultOf({ id: "p", type: "personal", role: "owner", name: "Personal" });
+    const shared = await vaultOf({ id: "s", type: "shared", role: "editor", name: "Team" });
+    const state = await stateWith([personal, shared], "p");
+    render(<VaultPage state={state} onLock={vi.fn()} onLogout={vi.fn()} />);
+    expect(await screen.findByLabelText("Vault")).toBeInTheDocument();
+  }, 30_000);
+
+  it("an unreadable active vault shows the notice instead of the secret UI, while other vaults stay usable", async () => {
+    stubEmptyApi();
+    const personal = await vaultOf({ id: "p", type: "personal", role: "owner", name: "Personal" });
+    const unreadable = await vaultOf({ id: "s", type: "shared", role: "editor", status: "unreadable", key: null, name: "(cannot be opened on this device)" });
+    const state = await stateWith([personal, unreadable], "s");
+    render(<VaultPage state={state} onLock={vi.fn()} onLogout={vi.fn()} />);
+    expect(await screen.findByRole("heading", { name: "This vault cannot be opened on this device" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Save" })).not.toBeInTheDocument();
+  }, 30_000);
+
+  it("when every vault is unreadable, shows the page-level notice and no secret UI", async () => {
+    stubEmptyApi();
+    const unreadable = await vaultOf({ status: "unreadable", key: null, name: "(cannot be opened on this device)" });
+    const state = await stateWith([unreadable]);
+    render(<VaultPage state={state} onLock={vi.fn()} onLogout={vi.fn()} />);
+    expect(await screen.findByRole("heading", { name: "None of your vaults can be opened on this device" })).toBeInTheDocument();
+    expect(screen.queryByRole("list", { name: "Secrets" })).not.toBeInTheDocument();
+  }, 30_000);
+});
