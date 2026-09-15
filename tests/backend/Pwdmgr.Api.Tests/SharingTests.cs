@@ -1,0 +1,258 @@
+using System.Net;
+using System.Net.Http.Json;
+using Microsoft.EntityFrameworkCore;
+using Pwdmgr.Api.Secrets;
+using Pwdmgr.Api.Vaults;
+using Pwdmgr.Domain.Crypto;
+using Pwdmgr.Domain.Identity;
+using Pwdmgr.Infrastructure.Tests;
+
+namespace Pwdmgr.Api.Tests;
+
+/// <summary>ADR-0011: membership rows carry the role, wrapped keys carry the capability. Every route resolves both through <see cref="VaultAccess"/>.</summary>
+public sealed class SharingTests(ApiFactory factory) : IClassFixture<ApiFactory>
+{
+    private static readonly Uri Keyring = new("/api/v1/me/keyring", UriKind.Relative);
+    private static readonly Uri Vaults = new("/api/v1/vaults", UriKind.Relative);
+
+    private static string B64(int length, byte fill = 0x42) => Convert.ToBase64String(Enumerable.Repeat(fill, length).ToArray());
+
+    private static KeyringDto ValidKeyring(byte fill) => new(1, new KdfParamsDto("argon2id", 65536, 3, 4), B64(16, fill), B64(32, fill), B64(76, fill));
+
+    private static Uri MembersUri(Guid vaultId) => new($"/api/v1/vaults/{vaultId}/members", UriKind.Relative);
+
+    private static Uri MemberUri(Guid vaultId, Guid userId) => new($"/api/v1/vaults/{vaultId}/members/{userId}", UriKind.Relative);
+
+    private static Uri LookupUri(string email) => new($"/api/v1/users/lookup?email={Uri.EscapeDataString(email)}", UriKind.Relative);
+
+    private static Uri SecretsUri(Guid vaultId) => new($"/api/v1/vaults/{vaultId}/secrets", UriKind.Relative);
+
+    private static CreateSecretRequest NewSecret(byte fill) => new(Guid.NewGuid(), "password", B64(40, fill), B64(120, fill), B64(60, fill), B64(32, fill));
+
+    /// <summary>A fresh, enrolled user of the fixture tenant; returns the client and their user id (looked up directly, mirroring how the other suites resolve the fixture's own <c>UserId</c>).</summary>
+    private async Task<(HttpClient Client, Guid UserId)> NewMemberAsync(byte keyFill)
+    {
+        var email = $"user-{Guid.NewGuid():N}@example.test";
+        var client = await factory.CreateAuthenticatedClientAsync(email);
+        Assert.Equal(HttpStatusCode.Created, (await client.PutAsJsonAsync(Keyring, ValidKeyring(keyFill), TestContext.Current.CancellationToken)).StatusCode);
+        await using var db = factory.CreateDbContext();
+        var userId = await db.Users.IgnoreQueryFilters().Where(u => u.Email == email).Select(u => u.Id).SingleAsync(TestContext.Current.CancellationToken);
+        return (client, userId);
+    }
+
+    private async Task<(HttpClient Client, Guid VaultId)> NewSharedVaultAsync()
+    {
+        var (owner, ownerId) = await NewMemberAsync(0x01);
+        var created = await owner.PostAsJsonAsync(Vaults, new CreateVaultRequest(Guid.NewGuid(), "shared", B64(40), B64(92)), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var vault = await created.Content.ReadFromJsonAsync<VaultDto>(TestContext.Current.CancellationToken);
+        return (owner, vault!.Id);
+    }
+
+    [Fact]
+    public async Task Owner_shares_a_vault_and_roles_are_enforced_on_every_secret_route()
+    {
+        PostgresDatabase.SkipUnlessConfigured();
+        var (alice, aliceId) = await NewMemberAsync(0x01);
+        var createdVault = await alice.PostAsJsonAsync(Vaults, new CreateVaultRequest(Guid.NewGuid(), "shared", B64(40), B64(92)), TestContext.Current.CancellationToken);
+        var vault = (await createdVault.Content.ReadFromJsonAsync<VaultDto>(TestContext.Current.CancellationToken))!;
+
+        var (bob, bobId) = await NewMemberAsync(0x02);
+        var lookup = await alice.GetFromJsonAsync<UserLookupDto>(LookupUri(GetEmail(bobId)), TestContext.Current.CancellationToken);
+        Assert.Equal(bobId, lookup!.UserId);
+
+        var addBob = await alice.PostAsJsonAsync(MembersUri(vault.Id), new AddMemberRequest(bobId, "editor", B64(92, 0x0b)), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Created, addBob.StatusCode);
+
+        var bobsVaults = await bob.GetFromJsonAsync<List<VaultDto>>(Vaults, TestContext.Current.CancellationToken);
+        var bobsCopy = Assert.Single(bobsVaults!, v => v.Id == vault.Id);
+        Assert.Equal("editor", bobsCopy.Role);
+        Assert.Equal(B64(92, 0x0b), bobsCopy.WrappedVaultKey);
+
+        // Alice's own list is unaffected by bob joining.
+        var alicesVaults = await alice.GetFromJsonAsync<List<VaultDto>>(Vaults, TestContext.Current.CancellationToken);
+        Assert.Contains(alicesVaults!, v => v.Id == vault.Id && v.Role == "owner");
+
+        // Editor can write.
+        var bobsSecret = await bob.PostAsJsonAsync(SecretsUri(vault.Id), NewSecret(0x10), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Created, bobsSecret.StatusCode);
+
+        // Carol joins as Viewer: reads work, writes are 403 (member, but role too weak).
+        var (carol, carolId) = await NewMemberAsync(0x03);
+        Assert.Equal(HttpStatusCode.Created, (await alice.PostAsJsonAsync(MembersUri(vault.Id), new AddMemberRequest(carolId, "viewer", B64(92, 0x0c)), TestContext.Current.CancellationToken)).StatusCode);
+
+        Assert.Equal(HttpStatusCode.OK, (await carol.GetAsync(SecretsUri(vault.Id), TestContext.Current.CancellationToken)).StatusCode);
+        var secretId = (await bobsSecret.Content.ReadFromJsonAsync<SecretVersionDto>(TestContext.Current.CancellationToken))!.SecretId;
+        Assert.Equal(HttpStatusCode.OK, (await carol.GetAsync(new Uri($"/api/v1/secrets/{secretId}/versions/latest", UriKind.Relative), TestContext.Current.CancellationToken)).StatusCode);
+
+        var viewerWrite = await carol.PostAsJsonAsync(SecretsUri(vault.Id), NewSecret(0x11), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Forbidden, viewerWrite.StatusCode);
+        var viewerNewVersion = await carol.PostAsJsonAsync(new Uri($"/api/v1/secrets/{secretId}/versions", UriKind.Relative), new NewVersionRequest(2, B64(130, 0x20), B64(60, 0x20), B64(32, 0x20)), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Forbidden, viewerNewVersion.StatusCode);
+        var viewerDelete = await carol.DeleteAsync(new Uri($"/api/v1/secrets/{secretId}", UriKind.Relative), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Forbidden, viewerDelete.StatusCode);
+
+        // Promote Carol to Editor: her write now succeeds.
+        var promote = await alice.PatchAsJsonAsync(MemberUri(vault.Id, carolId), new UpdateMemberRoleRequest("editor"), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, promote.StatusCode);
+        var promoted = await promote.Content.ReadFromJsonAsync<VaultMemberDto>(TestContext.Current.CancellationToken);
+        Assert.Equal("editor", promoted!.Role);
+        Assert.Equal(HttpStatusCode.Created, (await carol.PostAsJsonAsync(SecretsUri(vault.Id), NewSecret(0x12), TestContext.Current.CancellationToken)).StatusCode);
+
+        // Any member can list who else has access.
+        var members = await bob.GetFromJsonAsync<List<VaultMemberDto>>(MembersUri(vault.Id), TestContext.Current.CancellationToken);
+        Assert.Equal(3, members!.Count);
+        Assert.Contains(members, m => m.UserId == aliceId && m.Role == "owner");
+        Assert.Contains(members, m => m.UserId == bobId && m.Role == "editor");
+        Assert.Contains(members, m => m.UserId == carolId && m.Role == "editor");
+    }
+
+    [Fact]
+    public async Task Non_member_gets_404_on_every_vault_member_and_secret_route()
+    {
+        PostgresDatabase.SkipUnlessConfigured();
+        var (owner, ownerId) = await NewMemberAsync(0x21);
+        var created = await owner.PostAsJsonAsync(Vaults, new CreateVaultRequest(Guid.NewGuid(), "shared", B64(40), B64(92)), TestContext.Current.CancellationToken);
+        var vault = (await created.Content.ReadFromJsonAsync<VaultDto>(TestContext.Current.CancellationToken))!;
+        var ownerSecret = await owner.PostAsJsonAsync(SecretsUri(vault.Id), NewSecret(0x22), TestContext.Current.CancellationToken);
+        var secretId = (await ownerSecret.Content.ReadFromJsonAsync<SecretVersionDto>(TestContext.Current.CancellationToken))!.SecretId;
+
+        var (outsider, _) = await NewMemberAsync(0x23);
+
+        Assert.Equal(HttpStatusCode.NotFound, (await outsider.GetAsync(SecretsUri(vault.Id), TestContext.Current.CancellationToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await outsider.PostAsJsonAsync(SecretsUri(vault.Id), NewSecret(0x24), TestContext.Current.CancellationToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await outsider.GetAsync(new Uri($"/api/v1/secrets/{secretId}/versions/latest", UriKind.Relative), TestContext.Current.CancellationToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await outsider.DeleteAsync(new Uri($"/api/v1/secrets/{secretId}", UriKind.Relative), TestContext.Current.CancellationToken)).StatusCode);
+
+        Assert.Equal(HttpStatusCode.NotFound, (await outsider.GetAsync(MembersUri(vault.Id), TestContext.Current.CancellationToken)).StatusCode);
+        // A non-member can never add anyone (not even themselves as some other recipient) — use the owner's id so the "self as recipient" validation does not mask the membership check.
+        Assert.Equal(HttpStatusCode.NotFound, (await outsider.PostAsJsonAsync(MembersUri(vault.Id), new AddMemberRequest(ownerId, "editor", B64(92)), TestContext.Current.CancellationToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await outsider.PatchAsJsonAsync(MemberUri(vault.Id, ownerId), new UpdateMemberRoleRequest("viewer"), TestContext.Current.CancellationToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await outsider.DeleteAsync(MemberUri(vault.Id, ownerId), TestContext.Current.CancellationToken)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Personal_vaults_cannot_be_shared()
+    {
+        PostgresDatabase.SkipUnlessConfigured();
+        var (owner, _) = await NewMemberAsync(0x30);
+        var created = await owner.PostAsJsonAsync(Vaults, new CreateVaultRequest(Guid.NewGuid(), "personal", B64(40), B64(92)), TestContext.Current.CancellationToken);
+        var vault = (await created.Content.ReadFromJsonAsync<VaultDto>(TestContext.Current.CancellationToken))!;
+
+        var (_, bobId) = await NewMemberAsync(0x31);
+        var response = await owner.PostAsJsonAsync(MembersUri(vault.Id), new AddMemberRequest(bobId, "editor", B64(92)), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Conflict, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task Add_member_validation_covers_self_role_keyring_and_tenant()
+    {
+        PostgresDatabase.SkipUnlessConfigured();
+        var (owner, vaultId) = await NewSharedVaultAsync();
+        await using var ownerDb = factory.CreateDbContext();
+        // The owner is whoever created the vault; NewSharedVaultAsync only hands back the client and vault id.
+        var ownerId = await ownerDb.VaultMembers.IgnoreQueryFilters().Where(m => m.VaultId == vaultId).Select(m => m.UserId).SingleAsync(TestContext.Current.CancellationToken);
+
+        // Self as recipient.
+        var self = await owner.PostAsJsonAsync(MembersUri(vaultId), new AddMemberRequest(ownerId, "editor", B64(92)), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, self.StatusCode);
+
+        // Invalid role name.
+        var (_, bobId) = await NewMemberAsync(0x41);
+        var badRole = await owner.PostAsJsonAsync(MembersUri(vaultId), new AddMemberRequest(bobId, "admin", B64(92)), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, badRole.StatusCode);
+
+        // Recipient without a keyring.
+        var noKeyringEmail = $"user-{Guid.NewGuid():N}@example.test";
+        await factory.CreateAuthenticatedClientAsync(noKeyringEmail);
+        await using var db1 = factory.CreateDbContext();
+        var noKeyringId = await db1.Users.IgnoreQueryFilters().Where(u => u.Email == noKeyringEmail).Select(u => u.Id).SingleAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.PostAsJsonAsync(MembersUri(vaultId), new AddMemberRequest(noKeyringId, "editor", B64(92)), TestContext.Current.CancellationToken)).StatusCode);
+
+        // Recipient in another tenant.
+        var (_, foreignEmail) = await factory.CreateTenantWithUserAsync();
+        await using var db2 = factory.CreateDbContext();
+        var foreignId = await db2.Users.IgnoreQueryFilters().Where(u => u.Email == foreignEmail).Select(u => u.Id).SingleAsync(TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.NotFound, (await owner.PostAsJsonAsync(MembersUri(vaultId), new AddMemberRequest(foreignId, "editor", B64(92)), TestContext.Current.CancellationToken)).StatusCode);
+
+        // Duplicate membership.
+        Assert.Equal(HttpStatusCode.Created, (await owner.PostAsJsonAsync(MembersUri(vaultId), new AddMemberRequest(bobId, "editor", B64(92)), TestContext.Current.CancellationToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsJsonAsync(MembersUri(vaultId), new AddMemberRequest(bobId, "viewer", B64(92)), TestContext.Current.CancellationToken)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Lookup_is_an_exact_case_insensitive_match_only()
+    {
+        PostgresDatabase.SkipUnlessConfigured();
+        var (owner, _) = await NewMemberAsync(0x50);
+        var email = $"Ali-{Guid.NewGuid():N}@Example.Test";
+        var client = await factory.CreateAuthenticatedClientAsync(email);
+        Assert.Equal(HttpStatusCode.Created, (await client.PutAsJsonAsync(Keyring, ValidKeyring(0x51), TestContext.Current.CancellationToken)).StatusCode);
+
+        var exactDifferentCase = await owner.GetAsync(LookupUri(email.ToUpperInvariant()), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, exactDifferentCase.StatusCode);
+
+        var prefix = await owner.GetAsync(LookupUri(email[..5]), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.NotFound, prefix.StatusCode);
+
+        var unknown = await owner.GetAsync(LookupUri($"nobody-{Guid.NewGuid():N}@example.test"), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+    }
+
+    [Fact]
+    public async Task Member_can_leave_and_owner_can_remove_a_member_revoking_their_wrapped_key()
+    {
+        PostgresDatabase.SkipUnlessConfigured();
+        var (owner, _) = await NewMemberAsync(0x60);
+        var created = await owner.PostAsJsonAsync(Vaults, new CreateVaultRequest(Guid.NewGuid(), "shared", B64(40), B64(92)), TestContext.Current.CancellationToken);
+        var vault = (await created.Content.ReadFromJsonAsync<VaultDto>(TestContext.Current.CancellationToken))!;
+
+        var (bob, bobId) = await NewMemberAsync(0x61);
+        var (carol, carolId) = await NewMemberAsync(0x62);
+        Assert.Equal(HttpStatusCode.Created, (await owner.PostAsJsonAsync(MembersUri(vault.Id), new AddMemberRequest(bobId, "editor", B64(92)), TestContext.Current.CancellationToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.Created, (await owner.PostAsJsonAsync(MembersUri(vault.Id), new AddMemberRequest(carolId, "viewer", B64(92)), TestContext.Current.CancellationToken)).StatusCode);
+
+        // Bob leaves on his own.
+        Assert.Equal(HttpStatusCode.NoContent, (await bob.DeleteAsync(MemberUri(vault.Id, bobId), TestContext.Current.CancellationToken)).StatusCode);
+        var bobsVaults = await bob.GetFromJsonAsync<List<VaultDto>>(Vaults, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(bobsVaults!, v => v.Id == vault.Id);
+        await using (var db = factory.CreateDbContext())
+        {
+            Assert.False(await db.WrappedKeys.IgnoreQueryFilters().AnyAsync(w => w.ResourceId == vault.Id && w.RecipientId == bobId, TestContext.Current.CancellationToken));
+        }
+
+        // Owner removes Carol.
+        Assert.Equal(HttpStatusCode.NoContent, (await owner.DeleteAsync(MemberUri(vault.Id, carolId), TestContext.Current.CancellationToken)).StatusCode);
+        var carolsVaults = await carol.GetFromJsonAsync<List<VaultDto>>(Vaults, TestContext.Current.CancellationToken);
+        Assert.DoesNotContain(carolsVaults!, v => v.Id == vault.Id);
+        await using (var db = factory.CreateDbContext())
+        {
+            Assert.False(await db.WrappedKeys.IgnoreQueryFilters().AnyAsync(w => w.ResourceId == vault.Id && w.RecipientId == carolId, TestContext.Current.CancellationToken));
+        }
+    }
+
+    [Fact]
+    public async Task Last_owner_cannot_be_demoted_or_removed()
+    {
+        PostgresDatabase.SkipUnlessConfigured();
+        var (owner, ownerId) = await NewMemberAsync(0x70);
+        var created = await owner.PostAsJsonAsync(Vaults, new CreateVaultRequest(Guid.NewGuid(), "shared", B64(40), B64(92)), TestContext.Current.CancellationToken);
+        var vault = (await created.Content.ReadFromJsonAsync<VaultDto>(TestContext.Current.CancellationToken))!;
+
+        var demoteSelf = await owner.PatchAsJsonAsync(MemberUri(vault.Id, ownerId), new UpdateMemberRoleRequest("editor"), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Conflict, demoteSelf.StatusCode);
+        var removeSelf = await owner.DeleteAsync(MemberUri(vault.Id, ownerId), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Conflict, removeSelf.StatusCode);
+
+        // A second owner makes both possible.
+        var (_, bobId) = await NewMemberAsync(0x71);
+        Assert.Equal(HttpStatusCode.Created, (await owner.PostAsJsonAsync(MembersUri(vault.Id), new AddMemberRequest(bobId, "owner", B64(92)), TestContext.Current.CancellationToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await owner.PatchAsJsonAsync(MemberUri(vault.Id, ownerId), new UpdateMemberRoleRequest("editor"), TestContext.Current.CancellationToken)).StatusCode);
+    }
+
+    private string GetEmail(Guid userId)
+    {
+        using var db = factory.CreateDbContext();
+        return db.Users.IgnoreQueryFilters().Single(u => u.Id == userId).Email;
+    }
+}

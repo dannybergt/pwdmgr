@@ -24,6 +24,8 @@ public sealed class PwdmgrDbContext(DbContextOptions<PwdmgrDbContext> options, I
 
     public DbSet<Vault> Vaults => Set<Vault>();
 
+    public DbSet<VaultMember> VaultMembers => Set<VaultMember>();
+
     public DbSet<WrappedKey> WrappedKeys => Set<WrappedKey>();
 
     public DbSet<Secret> Secrets => Set<Secret>();

@@ -16,6 +16,7 @@ Architectural Decision Records live in [`docs/adr/`](docs/adr/). One file per de
 | 0008 | [Cookie sessions for the web client, Argon2id via Konscious server-side](docs/adr/0008-cookie-sessions-and-argon2-server-side.md) | 2026-09-15 | accepted |
 | 0009 | [X25519 user keys, per-recipient vault-key wrapping, one DEK per secret version](docs/adr/0009-x25519-keyring-and-key-wrapping.md) | 2026-09-15 | accepted |
 | 0010 | [Tenant onboarding — first-run bootstrap, tenant-admin role, one-time initial passwords with forced change, composed authorization policies](docs/adr/0010-tenant-onboarding-bootstrap-roles-policies.md) | 2026-09-15 | accepted |
+| 0011 | [Vault sharing — membership rows carry the role, wrapped keys carry the capability](docs/adr/0011-vault-sharing-membership-roles-and-wrapped-keys.md) | 2026-09-15 | accepted |
 
 ## Proposed / under discussion
 
