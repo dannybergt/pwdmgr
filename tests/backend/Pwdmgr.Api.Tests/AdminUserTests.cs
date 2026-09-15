@@ -125,6 +125,61 @@ public sealed class AdminUserTests(ApiFactory factory) : IClassFixture<ApiFactor
     }
 
     [Fact]
+    public async Task Disabling_a_user_revokes_every_session_and_reactivating_does_not_restore_them()
+    {
+        PostgresDatabase.SkipUnlessConfigured();
+        using var admin = await factory.CreateAuthenticatedClientAsync();
+        var email = $"bob-two-sessions-{Guid.NewGuid():N}@example.test";
+        var created = await admin.PostAsJsonAsync(AdminUsers, new CreateAdminUserRequest(email, "Bob", "user"), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var createdBody = (await created.Content.ReadFromJsonAsync<CreatedUserDto>(TestContext.Current.CancellationToken))!;
+
+        using var session1 = await LoginAsync(ApiFactory.TenantSlug, email, createdBody.InitialPassword);
+        using var session2 = await LoginAsync(ApiFactory.TenantSlug, email, createdBody.InitialPassword);
+        var me = new Uri("/api/v1/auth/me", UriKind.Relative);
+        Assert.Equal(HttpStatusCode.OK, (await session1.GetAsync(me, TestContext.Current.CancellationToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await session2.GetAsync(me, TestContext.Current.CancellationToken)).StatusCode);
+
+        var disable = await admin.PatchAsJsonAsync(new Uri($"/api/v1/admin/users/{createdBody.Id}", UriKind.Relative), new PatchAdminUserRequest("disabled", null), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, disable.StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await session1.GetAsync(me, TestContext.Current.CancellationToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await session2.GetAsync(me, TestContext.Current.CancellationToken)).StatusCode);
+
+        var reactivate = await admin.PatchAsJsonAsync(new Uri($"/api/v1/admin/users/{createdBody.Id}", UriKind.Relative), new PatchAdminUserRequest("active", null), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.OK, reactivate.StatusCode);
+
+        // Both sessions predate the reactivation: they must stay dead — revoked, not merely
+        // blocked by status — or a re-enable would silently resurrect a session an admin
+        // believed dead (ResolveAsync only checks Status; revocation is what makes this permanent).
+        Assert.Equal(HttpStatusCode.Unauthorized, (await session1.GetAsync(me, TestContext.Current.CancellationToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await session2.GetAsync(me, TestContext.Current.CancellationToken)).StatusCode);
+
+        // A brand-new login after reactivation works normally.
+        using var freshLogin = await LoginAsync(ApiFactory.TenantSlug, email, createdBody.InitialPassword);
+        Assert.Equal(HttpStatusCode.OK, (await freshLogin.GetAsync(me, TestContext.Current.CancellationToken)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Create_rejects_an_invalid_email_and_trims_surrounding_whitespace_from_a_valid_one()
+    {
+        PostgresDatabase.SkipUnlessConfigured();
+        using var admin = await factory.CreateAuthenticatedClientAsync();
+
+        var invalid = await admin.PostAsJsonAsync(AdminUsers, new CreateAdminUserRequest("not-an-email", "Nope", "user"), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.BadRequest, invalid.StatusCode);
+
+        var rawEmail = $"  trim-{Guid.NewGuid():N}@example.test  ";
+        var created = await admin.PostAsJsonAsync(AdminUsers, new CreateAdminUserRequest(rawEmail, "Trimmed", "user"), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var body = (await created.Content.ReadFromJsonAsync<CreatedUserDto>(TestContext.Current.CancellationToken))!;
+        Assert.Equal(rawEmail.Trim(), body.Email);
+
+        using var login = factory.CreateApiClient();
+        var loginResponse = await login.PostAsJsonAsync(Login, new LoginRequest(ApiFactory.TenantSlug, rawEmail.Trim(), body.InitialPassword), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.NoContent, loginResponse.StatusCode);
+    }
+
+    [Fact]
     public async Task Password_reset_revokes_every_session_forces_a_change_and_cannot_target_self_or_a_disabled_user()
     {
         PostgresDatabase.SkipUnlessConfigured();
@@ -180,6 +235,7 @@ public sealed class AdminUserTests(ApiFactory factory) : IClassFixture<ApiFactor
 /// race, so its outcome (one demotion wins, one loses) must not leak into <see cref="AdminUserTests"/>,
 /// which assumes Alice stays a <c>TenantAdmin</c> for the lifetime of its shared fixture.
 /// </summary>
+[Collection(RaceCollection.Name)]
 public sealed class AdminUserRaceTests(ApiFactory factory) : IClassFixture<ApiFactory>
 {
     private static readonly Uri Login = new("/api/v1/auth/login", UriKind.Relative);
@@ -207,8 +263,12 @@ public sealed class AdminUserRaceTests(ApiFactory factory) : IClassFixture<ApiFa
         await Task.WhenAll(aliceDemotesBob, bobDemotesAlice);
 
         var codes = new[] { aliceDemotesBob.Result.StatusCode, bobDemotesAlice.Result.StatusCode };
-        Assert.Contains(HttpStatusCode.OK, codes);
-        Assert.Contains(HttpStatusCode.Conflict, codes);
+        // Exactly one write wins. The loser is refused either at the guard (409, both callers
+        // still privileged when it ran) or earlier, because the winner's commit already
+        // stripped the loser's role (403) or revoked its session (401, disable). Without the
+        // advisory lock both would succeed — that is the red case.
+        Assert.Equal(1, codes.Count(c => c == HttpStatusCode.OK));
+        Assert.Contains(codes.Single(c => c != HttpStatusCode.OK), new[] { HttpStatusCode.Conflict, HttpStatusCode.Forbidden, HttpStatusCode.Unauthorized });
 
         await using var db = factory.CreateDbContext(factory.TenantId);
         var admins = await db.Users.CountAsync(u => u.Role == TenantRole.TenantAdmin && u.Status == UserStatus.Active, TestContext.Current.CancellationToken);
@@ -223,5 +283,69 @@ public sealed class AdminUserRaceTests(ApiFactory factory) : IClassFixture<ApiFa
         var cookie = response.Headers.GetValues("Set-Cookie").Single().Split(';', 2)[0];
         client.DefaultRequestHeaders.Add("Cookie", cookie);
         return client;
+    }
+}
+
+/// <summary>
+/// Own fixture, isolated from <see cref="AdminUserRaceTests"/>: covers the mixed disable+demote
+/// TOCTOU path the reviewer flagged for slice #11. A concurrent "promote the target mid-patch"
+/// scenario is not reproducible deterministically from outside (the target's role would have to
+/// change between the two racing requests' own read and write, which requires controlling
+/// statement timing inside the request pipeline); the reachable, deterministic equivalent that
+/// exercises the same guard is two distinct admins removing each other's admin status by two
+/// different actions (disable vs. demote) in the same tenant, each racing the other's read of
+/// "how many other active admins are there".
+/// </summary>
+[Collection(RaceCollection.Name)]
+public sealed class AdminPatchDisableRaceTests(ApiFactory factory) : IClassFixture<ApiFactory>
+{
+    [Fact]
+    public async Task Two_admins_disabling_and_demoting_each_other_concurrently_never_reaches_zero_active_admins()
+    {
+        PostgresDatabase.SkipUnlessConfigured();
+        for (var i = 0; i < 10; i += 1)
+        {
+            var (slug, emailA) = await factory.CreateTenantWithUserAsync();
+            var emailB = $"admin-b-{Guid.NewGuid():N}@example.test";
+            using var clientB = await factory.CreateAuthenticatedClientAsync(emailB, slug);
+            using var clientA = await factory.CreateAuthenticatedClientAsync(emailA, slug);
+
+            Guid idA;
+            Guid idB;
+            Guid tenantId;
+            await using (var db = factory.CreateDbContext())
+            {
+                var users = await db.Users.IgnoreQueryFilters()
+                    .Where(u => u.Email == emailA || u.Email == emailB)
+                    .ToListAsync(TestContext.Current.CancellationToken);
+                foreach (var u in users)
+                {
+                    u.Role = TenantRole.TenantAdmin;
+                }
+
+                await db.SaveChangesAsync(TestContext.Current.CancellationToken);
+                idA = users.Single(u => u.Email == emailA).Id;
+                idB = users.Single(u => u.Email == emailB).Id;
+                tenantId = users[0].TenantId;
+            }
+
+            // A disables B; B demotes A — two admins, two different actions, each targeting the
+            // other, never self (the endpoint already blocks self-patch separately).
+            var aDisablesB = clientA.PatchAsJsonAsync(new Uri($"/api/v1/admin/users/{idB}", UriKind.Relative), new PatchAdminUserRequest("disabled", null), TestContext.Current.CancellationToken);
+            var bDemotesA = clientB.PatchAsJsonAsync(new Uri($"/api/v1/admin/users/{idA}", UriKind.Relative), new PatchAdminUserRequest(null, "user"), TestContext.Current.CancellationToken);
+            await Task.WhenAll(aDisablesB, bDemotesA);
+
+            var codes = new[] { aDisablesB.Result.StatusCode, bDemotesA.Result.StatusCode };
+            // Exactly one write wins. The loser is refused either at the guard (409, both callers
+            // still privileged when it ran) or earlier, because the winner's commit already
+            // stripped the loser's role (403) or revoked its session (401, disable). Without the
+            // advisory lock both would succeed — that is the red case.
+            Assert.Equal(1, codes.Count(c => c == HttpStatusCode.OK));
+            Assert.Contains(codes.Single(c => c != HttpStatusCode.OK), new[] { HttpStatusCode.Conflict, HttpStatusCode.Forbidden, HttpStatusCode.Unauthorized });
+
+            await using var check = factory.CreateDbContext(tenantId);
+            var activeAdmins = await check.Users.CountAsync(u => u.Role == TenantRole.TenantAdmin && u.Status == UserStatus.Active, TestContext.Current.CancellationToken);
+            Assert.True(activeAdmins >= 1, $"iteration {i}: {activeAdmins} active admins remained");
+        }
     }
 }

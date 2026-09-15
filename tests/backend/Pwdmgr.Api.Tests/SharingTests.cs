@@ -5,6 +5,7 @@ using Pwdmgr.Api.Secrets;
 using Pwdmgr.Api.Vaults;
 using Pwdmgr.Domain.Crypto;
 using Pwdmgr.Domain.Identity;
+using Pwdmgr.Domain.Vaults;
 using Pwdmgr.Infrastructure.Tests;
 
 namespace Pwdmgr.Api.Tests;
@@ -131,6 +132,31 @@ public sealed class SharingTests(ApiFactory factory) : IClassFixture<ApiFactory>
         Assert.Equal(HttpStatusCode.NotFound, (await outsider.DeleteAsync(MemberUri(vault.Id, ownerId), TestContext.Current.CancellationToken)).StatusCode);
     }
 
+    /// <summary>
+    /// P12-07: a <c>TenantAdmin</c> grants no vault access by itself (<see cref="VaultAccess"/>
+    /// never special-cases the role) — the fixture's own user (Alice) is a <c>TenantAdmin</c>
+    /// (see <see cref="ApiFactory"/>) and never joins bob's vault in this test, so she must get
+    /// exactly the same 404 a plain non-member would on every membership and secret route.
+    /// </summary>
+    [Fact]
+    public async Task Tenant_admin_without_membership_gets_404()
+    {
+        PostgresDatabase.SkipUnlessConfigured();
+        var (bob, bobId) = await NewMemberAsync(0x25);
+        var created = await bob.PostAsJsonAsync(Vaults, new CreateVaultRequest(Guid.NewGuid(), "shared", B64(40), B64(92)), TestContext.Current.CancellationToken);
+        var vault = (await created.Content.ReadFromJsonAsync<VaultDto>(TestContext.Current.CancellationToken))!;
+        var bobsSecret = await bob.PostAsJsonAsync(SecretsUri(vault.Id), NewSecret(0x26), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Created, bobsSecret.StatusCode);
+
+        using var tenantAdmin = await factory.CreateAuthenticatedClientAsync();
+
+        Assert.Equal(HttpStatusCode.NotFound, (await tenantAdmin.GetAsync(SecretsUri(vault.Id), TestContext.Current.CancellationToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await tenantAdmin.PostAsJsonAsync(SecretsUri(vault.Id), NewSecret(0x27), TestContext.Current.CancellationToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await tenantAdmin.GetAsync(MembersUri(vault.Id), TestContext.Current.CancellationToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await tenantAdmin.PostAsJsonAsync(MembersUri(vault.Id), new AddMemberRequest(bobId, "editor", B64(92)), TestContext.Current.CancellationToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await tenantAdmin.DeleteAsync(MemberUri(vault.Id, bobId), TestContext.Current.CancellationToken)).StatusCode);
+    }
+
     [Fact]
     public async Task Personal_vaults_cannot_be_shared()
     {
@@ -254,5 +280,103 @@ public sealed class SharingTests(ApiFactory factory) : IClassFixture<ApiFactory>
     {
         using var db = factory.CreateDbContext();
         return db.Users.IgnoreQueryFilters().Single(u => u.Id == userId).Email;
+    }
+}
+
+/// <summary>
+/// Own fixture: repeatedly drives fresh shared vaults into a real last-owner race
+/// (<see cref="VaultMemberEndpoints.LockVaultAsync"/>), so a crash or a leftover ownerless vault
+/// from a failed iteration must not leak into <see cref="SharingTests"/>, which assumes every
+/// vault it inspects stays exactly as the test that created it left it.
+/// </summary>
+[Collection(RaceCollection.Name)]
+public sealed class VaultMemberRaceTests(ApiFactory factory) : IClassFixture<ApiFactory>
+{
+    private const int Iterations = 10;
+
+    private static readonly Uri Keyring = new("/api/v1/me/keyring", UriKind.Relative);
+    private static readonly Uri Vaults = new("/api/v1/vaults", UriKind.Relative);
+
+    private static string B64(int length, byte fill = 0x42) => Convert.ToBase64String(Enumerable.Repeat(fill, length).ToArray());
+
+    private static KeyringDto ValidKeyring(byte fill) => new(1, new KdfParamsDto("argon2id", 65536, 3, 4), B64(16, fill), B64(32, fill), B64(76, fill));
+
+    private static Uri MembersUri(Guid vaultId) => new($"/api/v1/vaults/{vaultId}/members", UriKind.Relative);
+
+    private static Uri MemberUri(Guid vaultId, Guid userId) => new($"/api/v1/vaults/{vaultId}/members/{userId}", UriKind.Relative);
+
+    private async Task<(HttpClient Client, Guid UserId)> NewMemberAsync(byte keyFill)
+    {
+        var email = $"user-{Guid.NewGuid():N}@example.test";
+        var client = await factory.CreateAuthenticatedClientAsync(email);
+        Assert.Equal(HttpStatusCode.Created, (await client.PutAsJsonAsync(Keyring, ValidKeyring(keyFill), TestContext.Current.CancellationToken)).StatusCode);
+        await using var db = factory.CreateDbContext();
+        var userId = await db.Users.IgnoreQueryFilters().Where(u => u.Email == email).Select(u => u.Id).SingleAsync(TestContext.Current.CancellationToken);
+        return (client, userId);
+    }
+
+    private async Task<(HttpClient Owner, Guid OwnerId, HttpClient Second, Guid SecondId, Guid VaultId)> TwoOwnerVaultAsync(byte fillA, byte fillB)
+    {
+        var (owner, ownerId) = await NewMemberAsync(fillA);
+        var created = await owner.PostAsJsonAsync(Vaults, new CreateVaultRequest(Guid.NewGuid(), "shared", B64(40), B64(92)), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Created, created.StatusCode);
+        var vault = (await created.Content.ReadFromJsonAsync<VaultDto>(TestContext.Current.CancellationToken))!;
+        var (second, secondId) = await NewMemberAsync(fillB);
+        Assert.Equal(HttpStatusCode.Created, (await owner.PostAsJsonAsync(MembersUri(vault.Id), new AddMemberRequest(secondId, "owner", B64(92)), TestContext.Current.CancellationToken)).StatusCode);
+        return (owner, ownerId, second, secondId, vault.Id);
+    }
+
+    /// <summary>DELETE /members/{owner} by each of two owners against the other, at the same time: <see cref="VaultMemberEndpoints.LockVaultAsync"/> is the only thing serializing the "another owner exists" check against the concurrent removal — without it both requests can observe the pre-race owner count and both succeed.</summary>
+    [Fact]
+    public async Task Two_owners_removing_each_other_concurrently_never_leaves_the_vault_ownerless()
+    {
+        PostgresDatabase.SkipUnlessConfigured();
+        for (var i = 0; i < Iterations; i += 1)
+        {
+            var (owner, ownerId, second, secondId, vaultId) = await TwoOwnerVaultAsync((byte)(0x01 + i), (byte)(0x41 + i));
+
+            var ownerRemovesSecond = owner.DeleteAsync(MemberUri(vaultId, secondId), TestContext.Current.CancellationToken);
+            var secondRemovesOwner = second.DeleteAsync(MemberUri(vaultId, ownerId), TestContext.Current.CancellationToken);
+            await Task.WhenAll(ownerRemovesSecond, secondRemovesOwner);
+
+            var codes = new[] { ownerRemovesSecond.Result.StatusCode, secondRemovesOwner.Result.StatusCode };
+            // Exactly one write wins. The loser is refused either at the guard (409, both callers
+            // still privileged when it ran) or earlier, because the winner's commit already
+            // stripped the loser's role (403) or revoked its session (401, disable). Without the
+            // advisory lock both would succeed — that is the red case.
+            Assert.Equal(1, codes.Count(c => c == HttpStatusCode.NoContent));
+            Assert.Contains(codes.Single(c => c != HttpStatusCode.NoContent), new[] { HttpStatusCode.Conflict, HttpStatusCode.Forbidden, HttpStatusCode.Unauthorized });
+
+            await using var db = factory.CreateDbContext();
+            var owners = await db.VaultMembers.IgnoreQueryFilters().CountAsync(m => m.VaultId == vaultId && m.Role == VaultRole.Owner, TestContext.Current.CancellationToken);
+            Assert.True(owners >= 1, $"iteration {i}: {owners} owners remained after concurrent removal");
+        }
+    }
+
+    /// <summary>Same race, PATCH demotion instead of DELETE: two owners demoting each other to Editor at the same time must never both succeed.</summary>
+    [Fact]
+    public async Task Two_owners_demoting_each_other_concurrently_never_leaves_the_vault_without_an_owner()
+    {
+        PostgresDatabase.SkipUnlessConfigured();
+        for (var i = 0; i < Iterations; i += 1)
+        {
+            var (owner, ownerId, second, secondId, vaultId) = await TwoOwnerVaultAsync((byte)(0x81 + i), (byte)(0xA1 + i));
+
+            var ownerDemotesSecond = owner.PatchAsJsonAsync(MemberUri(vaultId, secondId), new UpdateMemberRoleRequest("editor"), TestContext.Current.CancellationToken);
+            var secondDemotesOwner = second.PatchAsJsonAsync(MemberUri(vaultId, ownerId), new UpdateMemberRoleRequest("editor"), TestContext.Current.CancellationToken);
+            await Task.WhenAll(ownerDemotesSecond, secondDemotesOwner);
+
+            var codes = new[] { ownerDemotesSecond.Result.StatusCode, secondDemotesOwner.Result.StatusCode };
+            // Exactly one write wins. The loser is refused either at the guard (409, both callers
+            // still privileged when it ran) or earlier, because the winner's commit already
+            // stripped the loser's role (403) or revoked its session (401, disable). Without the
+            // advisory lock both would succeed — that is the red case.
+            Assert.Equal(1, codes.Count(c => c == HttpStatusCode.OK));
+            Assert.Contains(codes.Single(c => c != HttpStatusCode.OK), new[] { HttpStatusCode.Conflict, HttpStatusCode.Forbidden, HttpStatusCode.Unauthorized });
+
+            await using var db = factory.CreateDbContext();
+            var owners = await db.VaultMembers.IgnoreQueryFilters().CountAsync(m => m.VaultId == vaultId && m.Role == VaultRole.Owner, TestContext.Current.CancellationToken);
+            Assert.True(owners >= 1, $"iteration {i}: {owners} owners remained after concurrent demotion");
+        }
     }
 }
