@@ -45,6 +45,9 @@ export function VaultPage({ state, onLock, onLogout }: { state: UnlockedState; o
   }, [state.keyring]);
 
   const reload = useCallback(async () => {
+    // Clear first: a list from the previously selected vault must never stay on screen next to
+    // this vault's error or "Loading…".
+    setItems(null);
     if (vault.status !== "open") {
       setItems([]);
       return;
@@ -52,6 +55,7 @@ export function VaultPage({ state, onLock, onLogout }: { state: UnlockedState; o
     try {
       setItems(await listSecrets(state, vault));
     } catch {
+      setItems([]);
       setError("Could not load secrets.");
     }
   }, [state, vault]);
@@ -242,9 +246,13 @@ export function VaultPage({ state, onLock, onLogout }: { state: UnlockedState; o
             <ul className="list" aria-label="Secrets">
               {(items ?? []).map((item) => (
                 <li key={item.id}>
-                  <button type="button" className="link" onClick={() => void show(item)}>
-                    {item.name}
-                  </button>
+                  {item.readable ? (
+                    <button type="button" className="link" onClick={() => void show(item)}>
+                      {item.name}
+                    </button>
+                  ) : (
+                    <span className="muted">{item.name}</span>
+                  )}
                   <span className="muted"> v{item.latestVersionNo}</span>
                 </li>
               ))}

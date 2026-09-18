@@ -69,7 +69,7 @@ test("admin creates a user; the user is forced to change their one-time password
   // link is present on both (UnlockPage nav link, slice #13).
   await expect(adminPage.getByRole("heading", { name: /Create your vault passphrase|Unlock your vault/ })).toBeVisible({ timeout: 15_000 });
   await adminPage.getByRole("button", { name: "Admin" }).click();
-  await expect(adminPage.getByRole("heading", { name: "Users" })).toBeVisible({ timeout: 15_000 });
+  await expect(adminPage.getByRole("heading", { name: "Users", exact: true })).toBeVisible({ timeout: 15_000 });
 
   await adminPage.getByLabel("E-mail").fill(bobEmail);
   await adminPage.getByLabel("Display name").fill("Bob E2E");

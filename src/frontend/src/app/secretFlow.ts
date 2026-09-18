@@ -18,9 +18,11 @@ export interface SecretListItem {
   name: string;
   type: string;
   latestVersionNo: number;
+  /** False when the name did not decrypt (corrupt row, or a write by an Editor whose client sealed under another key): shown, not openable, and never in the way of the other secrets. */
+  readable: boolean;
 }
 
-function nameAad(tenantId: string, vaultId: string, secretId: string): Bytes {
+export function nameAad(tenantId: string, vaultId: string, secretId: string): Bytes {
   return utf8Encode(`secret-name|${tenantId}|${vaultId}|${secretId}|v${CRYPTO_VERSION}`);
 }
 
@@ -39,11 +41,16 @@ function requireKey(vault: UnlockedVault): CryptoKey {
 export async function listSecrets(state: UnlockedState, vault: UnlockedVault): Promise<SecretListItem[]> {
   const key = requireKey(vault);
   const rows = await secretsApi.list(vault.id);
-  const items: SecretListItem[] = [];
-  for (const row of rows) {
-    items.push({ id: row.id, name: await decryptName(state, vault, key, row), type: row.type, latestVersionNo: row.latestVersionNo });
-  }
-  return items;
+  // One bad row must not hide the rest: the vault-level isolation of `unlockWithPassphrase`
+  // (K-4) is repeated per secret, because any Editor — or the server — can store a row this
+  // client cannot open.
+  const names = await Promise.allSettled(rows.map((row) => decryptName(state, vault, key, row)));
+  return rows.map((row, i) => {
+    const name = names[i]!;
+    return name.status === "fulfilled"
+      ? { id: row.id, name: name.value, type: row.type, latestVersionNo: row.latestVersionNo, readable: true }
+      : { id: row.id, name: "(cannot be opened on this device)", type: row.type, latestVersionNo: row.latestVersionNo, readable: false };
+  });
 }
 
 async function decryptName(state: UnlockedState, vault: UnlockedVault, key: CryptoKey, row: SecretSummaryWire): Promise<string> {

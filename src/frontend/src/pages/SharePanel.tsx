@@ -132,7 +132,8 @@ export function SharePanel({ state, vault, onLeft }: { state: UnlockedState; vau
                 <>
                   <label>
                     <span className="muted">Role of {m.email}</span>
-                    <select value={m.role} onChange={(e) => void changeRole(m.userId, e.target.value as VaultRole)}>
+                    {/* aria-label: a wrapping label's accessible name would include the option texts. */}
+                    <select aria-label={`Role of ${m.email}`} value={m.role} onChange={(e) => void changeRole(m.userId, e.target.value as VaultRole)}>
                       {ROLES.map((r) => (
                         <option key={r} value={r}>
                           {r}
@@ -181,7 +182,7 @@ export function SharePanel({ state, vault, onLeft }: { state: UnlockedState; vau
               <p className="muted">Compare all eight groups of this fingerprint with the one shown on their own vault page before sharing.</p>
               <label>
                 Role
-                <select value={role} onChange={(e) => setRole(e.target.value as VaultRole)}>
+                <select aria-label="Role" value={role} onChange={(e) => setRole(e.target.value as VaultRole)}>
                   {ROLES.map((r) => (
                     <option key={r} value={r}>
                       {r}

@@ -2,6 +2,9 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Me } from "../api/types";
+import { nameAad } from "../app/secretFlow";
+import { aeadSeal } from "../crypto/aead";
+import { toBase64, utf8Encode } from "../crypto/encoding";
 import { KDF_MINIMUM } from "../crypto/kdf";
 import { enrol, generateVaultKey, importVaultKey } from "../crypto/keyring";
 import type { UnlockedState, UnlockedVault } from "../session/vaultSession";
@@ -75,6 +78,34 @@ describe("VaultPage role-based controls", () => {
     const state = await stateWith([vault]);
     render(<VaultPage state={state} onLock={vi.fn()} onLogout={vi.fn()} />);
     expect(await screen.findByRole("button", { name: "Look up" })).toBeInTheDocument();
+  }, 30_000);
+
+  it("one secret that does not decrypt is shown as unopenable while the others stay usable", async () => {
+    const vault = await vaultOf({ role: "owner" });
+    const state = await stateWith([vault]);
+    const goodId = "8d1b6a9c-0000-4000-8000-0000000000e1";
+    const badId = "8d1b6a9c-0000-4000-8000-0000000000e2";
+    const goodName = toBase64(await aeadSeal(vault.key!, utf8Encode("Mail login"), nameAad(me.tenantId, vault.id, goodId)));
+    const rows = [
+      { id: goodId, vaultId: vault.id, type: "password", nameCiphertext: goodName, latestVersionNo: 1, createdAt: "2026-09-18T00:00:00Z" },
+      { id: badId, vaultId: vault.id, type: "password", nameCiphertext: toBase64(new Uint8Array(40)), latestVersionNo: 3, createdAt: "2026-09-18T00:00:00Z" }
+    ];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/secrets")) {
+          return new Response(JSON.stringify(rows), { status: 200 });
+        }
+        return new Response("[]", { status: 200 });
+      })
+    );
+    render(<VaultPage state={state} onLock={vi.fn()} onLogout={vi.fn()} />);
+    expect(await screen.findByRole("button", { name: "Mail login" })).toBeInTheDocument();
+    expect(screen.getByText("(cannot be opened on this device)")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /cannot be opened/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByText("No secrets yet.")).not.toBeInTheDocument();
   }, 30_000);
 
   it("rejects a whitespace-only shared-vault name without a request", async () => {

@@ -120,8 +120,9 @@ test("sharing: create → share after comparing fingerprints → recipient reads
   expect(aliceSeenFingerprint).toBe(bobFingerprint);
 
   await alicePage.getByLabel("Role", { exact: true }).selectOption("viewer");
-  await alicePage.getByRole("button", { name: "Share" }).click();
-  await expect(alicePage.getByText(bobEmail)).toBeVisible({ timeout: 15_000 });
+  await alicePage.getByRole("button", { name: "Share", exact: true }).click();
+  // One list item per member; the e-mail also appears in the row's role-select label.
+  await expect(alicePage.getByRole("list", { name: "Members" }).getByRole("listitem").filter({ hasText: bobEmail })).toBeVisible({ timeout: 15_000 });
 
   await alicePage.getByLabel("Name", { exact: true }).fill(secretName);
   await alicePage.getByLabel("Username").fill("shared-owner");
