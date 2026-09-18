@@ -22,9 +22,13 @@ ADR-0009 AAD binding protects only the stored key, not what a lookup response ha
    Owner; members may leave; roles can be changed without re-wrapping.
 2. Only `type = shared` vaults can have members other than the creator; personal vaults answer
    409 on `POST /vaults/{id}/members`.
-3. `GET /users/lookup?email=` returns the public key of an active, enrolled user of the same
-   tenant on exact (citext, case-insensitive, not prefix) match, under the write rate-limit
-   bucket.
+3. `POST /users/lookup` (`{ "email": … }`) returns the public key of an active, enrolled user of
+   the same tenant on exact (citext, case-insensitive, not prefix) match, under the write
+   rate-limit bucket. *Amended 2026-09-18 (web slice #14 review):* originally `GET …?email=`;
+   changed to a POST body because a URL is written to the access log of every hop — Traefik, an
+   outer reverse proxy, a debug-level Kestrel line — and the looked-up e-mail is personal data
+   that pwdmgr does not control once it sits in a log it does not own. A body never reaches an
+   access log. Same-origin enforcement for POST already exists (`SameOriginMiddleware`).
 4. Against response substitution the only defence in this wave is the human comparison of
    SHA-256 key fingerprints (web slice #14); the recipient's own fingerprint is derived from the
    AAD-verified unlocked keyring, never from the wire record. Ed25519 signing and pinning are

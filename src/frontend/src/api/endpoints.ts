@@ -42,7 +42,8 @@ export const vaultMembers = {
 
 /** The only route that reveals another account (ADR-0011); exact e-mail match, same tenant, server-side rate-limited. */
 export const userLookup = {
-  find: (email: string) => api<UserLookupWire>("GET", `/users/lookup?${new URLSearchParams({ email }).toString()}`)
+  // POST on purpose: the e-mail travels in the body, never in a URL that every hop's access log keeps.
+  find: (email: string) => api<UserLookupWire>("POST", "/users/lookup", { email })
 };
 
 export const secrets = {
