@@ -79,7 +79,8 @@ test("admin creates a user; the user is forced to change their one-time password
   await expect(onceVisible).toBeVisible({ timeout: 15_000 });
   const oneTimePassword = (await onceVisible.textContent())?.trim() ?? "";
   expect(oneTimePassword.length).toBeGreaterThanOrEqual(20);
-  await expect(adminPage.getByText(bobEmail, { exact: false })).toBeVisible();
+  // The e-mail also appears in the "Shown once — …" hint next to the password; assert on the list row.
+  await expect(adminPage.getByRole("list", { name: "Users" }).getByRole("listitem").filter({ hasText: bobEmail })).toBeVisible();
 
   await adminPage.getByRole("button", { name: "Done" }).click();
   await expect(adminPage.getByTestId("one-time-password")).toHaveCount(0);
