@@ -1,10 +1,10 @@
 import { userLookup as userLookupApi, vaultMembers as membersApi } from "../api/endpoints";
 import type { VaultMemberWire } from "../api/types";
 import { type Bytes, fromBase64, toBase64 } from "../crypto/encoding";
-import { unwrapKeyWithPrivateKey, vaultKeyContext, wrapKeyForPublicKey } from "../crypto/keyring";
+import { KeyringError, X25519_PUBLIC_KEY_LENGTH, unwrapKeyWithPrivateKey, vaultKeyContext, wrapKeyForPublicKey } from "../crypto/keyring";
 import type { UnlockedState, UnlockedVault, VaultRole } from "../session/vaultSession";
 
-/** A colleague found via `GET /users/lookup` — same tenant, active, enrolled (ADR-0011). */
+/** A colleague found via `POST /users/lookup` — same tenant, active, enrolled (ADR-0011). */
 export interface Recipient {
   readonly userId: string;
   readonly email: string;
@@ -12,9 +12,30 @@ export interface Recipient {
   readonly publicKey: Bytes;
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * The lookup response is the first server-provided public key a client acts on (ADR-0011): it is
+ * validated here, at the trust boundary, so a malformed record fails before a fingerprint is
+ * ever rendered for it. An undecodable or wrong-length key is a `KeyringError` (same class as
+ * in `wrapKeyForPublicKey`); an id that is not a UUID cannot be a `users.id` and is rejected the
+ * same way — every malformed record lands in the one "do not share, report this" message.
+ */
 export async function findRecipient(email: string): Promise<Recipient> {
   const wire = await userLookupApi.find(email);
-  return { userId: wire.userId, email: wire.email, displayName: wire.displayName, publicKey: fromBase64(wire.publicKey) };
+  if (typeof wire.userId !== "string" || !UUID.test(wire.userId)) {
+    throw new KeyringError("lookup returned an invalid user id");
+  }
+  let publicKey: Bytes;
+  try {
+    publicKey = fromBase64(wire.publicKey);
+  } catch {
+    throw new KeyringError("lookup returned an undecodable public key");
+  }
+  if (publicKey.length !== X25519_PUBLIC_KEY_LENGTH) {
+    throw new KeyringError("invalid public key length");
+  }
+  return { userId: wire.userId, email: wire.email, displayName: wire.displayName, publicKey };
 }
 
 /**

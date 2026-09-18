@@ -41,8 +41,13 @@ export function vaultNameAad(tenantId: string, vaultId: string): Bytes {
   return utf8Encode(`vault-name|${tenantId}|${vaultId}|v${CRYPTO_VERSION}`);
 }
 
+/**
+ * Unknown types fall back to `shared`, never to `personal`: `personal` is the type the client
+ * treats as private by construction (no share panel, exempt from the "no personal vault → create
+ * one" rule in `unlockWithPassphrase`). A future server type must not silently inherit that.
+ */
 function parseVaultType(type: string): VaultType {
-  return type === "shared" ? "shared" : "personal";
+  return type === "personal" ? "personal" : "shared";
 }
 
 function parseVaultRole(role: string): VaultRole {

@@ -27,7 +27,7 @@ before any vault is even attempted).
 ## Personal vaults
 
 Every account gets one personal vault automatically on first unlock. It cannot be shared — it is
-private by design (ADR-0002).
+private by design (ADR-0011).
 
 ## Shared vaults
 
@@ -37,7 +37,8 @@ your vaults with the selector that appears once you have more than one.
 **Sharing with a colleague** (Owner only): open the vault, enter their e-mail under "Share with a
 colleague" and look them up. Before you share, **compare the fingerprint shown for them with the
 fingerprint on their own vault page** (shown under "Your fingerprint" once they have unlocked) —
-read it out over a call, a chat you both trust, or in person. This comparison is what protects
+read out **all eight groups** over a call, a chat you both trust, or in person — a partial match
+is no match. This comparison is what protects
 you if the server itself were ever compromised: a tampered lookup response would show a
 fingerprint that does not match what your colleague sees on their own screen, and sharing would
 then hand the vault key to someone else. If the fingerprints match, pick their role and share:

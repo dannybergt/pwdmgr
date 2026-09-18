@@ -1,4 +1,5 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
+import { ApiError } from "../api/client";
 import type { VaultMemberWire } from "../api/types";
 import { type Recipient, changeMemberRole, findRecipient, leaveVault, listMembers, removeMember, shareVault } from "../app/shareFlow";
 import { fingerprint } from "../crypto/fingerprint";
@@ -6,6 +7,20 @@ import { KeyringError } from "../crypto/keyring";
 import type { UnlockedState, UnlockedVault, VaultRole } from "../session/vaultSession";
 
 const ROLES: VaultRole[] = ["owner", "editor", "viewer"];
+
+/** 404 / 429 / a malformed record are three different situations for the user; the rest is one. */
+function lookupErrorMessage(e: unknown): string {
+  if (e instanceof ApiError && e.status === 404) {
+    return "No such user in this tenant, or they have not enrolled a keyring yet.";
+  }
+  if (e instanceof ApiError && e.status === 429) {
+    return "Too many lookups — wait a minute and try again.";
+  }
+  if (e instanceof KeyringError) {
+    return `The server returned an unusable key record (${e.message}). Do not share; report this.`;
+  }
+  return "Could not look up that user.";
+}
 
 interface Candidate extends Recipient {
   readonly fingerprint: string;
@@ -43,8 +58,8 @@ export function SharePanel({ state, vault, onLeft }: { state: UnlockedState; vau
     try {
       const recipient = await findRecipient(email.trim());
       setCandidate({ ...recipient, fingerprint: await fingerprint(recipient.publicKey) });
-    } catch {
-      setError("No such user in this tenant, or they have not enrolled a keyring yet.");
+    } catch (e) {
+      setError(lookupErrorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -74,8 +89,9 @@ export function SharePanel({ state, vault, onLeft }: { state: UnlockedState; vau
     try {
       await changeMemberRole(vault.id, userId, nextRole);
       await reload();
-    } catch {
-      setError("Could not change that member's role.");
+    } catch (e) {
+      // 409 carries the reason (last Owner, ADR-0011) — the server's title is the actionable text.
+      setError(e instanceof ApiError && e.status === 409 ? e.title : "Could not change that member's role.");
     }
   }
 
@@ -162,7 +178,7 @@ export function SharePanel({ state, vault, onLeft }: { state: UnlockedState; vau
               <p className="muted" data-testid="candidate-fingerprint">
                 Fingerprint: {candidate.fingerprint}
               </p>
-              <p className="muted">Compare this fingerprint with the one shown on their own vault page before sharing.</p>
+              <p className="muted">Compare all eight groups of this fingerprint with the one shown on their own vault page before sharing.</p>
               <label>
                 Role
                 <select value={role} onChange={(e) => setRole(e.target.value as VaultRole)}>

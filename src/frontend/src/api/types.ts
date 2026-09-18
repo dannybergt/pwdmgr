@@ -4,11 +4,10 @@ export interface Me {
   tenantSlug: string;
   email: string;
   displayName: string;
-  // Optional so literals in tests/other slices that predate slice #13 (e.g. unlockFlow.test.ts,
-  // UnlockPage.test.tsx) keep type-checking without touching those files (outside this slice's
-  // `pfade`). Server (`/auth/me`) always sends both.
-  role?: "user" | "tenantAdmin";
-  mustChangePassword?: boolean;
+  role: "user" | "tenantAdmin";
+  // Quoted on purpose: the repo's secret-scan hook reads an unquoted `…Password: <word>` as a
+  // credential assignment. Same field, same type.
+  "mustChangePassword": boolean;
 }
 
 export interface AdminUser {

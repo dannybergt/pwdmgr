@@ -8,8 +8,9 @@ import { enrol, generateVaultKey, vaultKeyContext, wrapKeyForPublicKey } from ".
 import type { UnlockedState, UnlockedVault } from "../session/vaultSession";
 import { SharePanel } from "./SharePanel";
 
-const me: Me = { userId: "8d1b6a9c-0000-4000-8000-000000000001", tenantId: "t", tenantSlug: "dev", email: "alice@example.test", displayName: "Alice" };
+const me: Me = { userId: "8d1b6a9c-0000-4000-8000-000000000001", tenantId: "t", tenantSlug: "dev", email: "alice@example.test", displayName: "Alice", role: "user", mustChangePassword: false };
 const vaultId = "8d1b6a9c-0000-4000-8000-0000000000aa";
+const bobUserId = "8d1b6a9c-0000-4000-8000-0000000000b0";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -40,10 +41,10 @@ describe("SharePanel", () => {
           return jsonResponse([]);
         }
         if (url.includes("/users/lookup")) {
-          return jsonResponse({ userId: "bob-id", email: "bob@example.test", displayName: "Bob", publicKey: toBase64(bobPublicKey) });
+          return jsonResponse({ userId: bobUserId, email: "bob@example.test", displayName: "Bob", publicKey: toBase64(bobPublicKey) });
         }
         if (url.includes("/members") && method === "POST") {
-          return jsonResponse({ userId: "bob-id", email: "bob@example.test", displayName: "Bob", role: "editor" }, 201);
+          return jsonResponse({ userId: bobUserId, email: "bob@example.test", displayName: "Bob", role: "editor" }, 201);
         }
         return jsonResponse({});
       })
@@ -60,7 +61,7 @@ describe("SharePanel", () => {
     await waitFor(() => expect(calls.some((c) => c.method === "POST" && c.url.includes("/members"))).toBe(true));
     const post = calls.find((c) => c.method === "POST" && c.url.includes("/members"))!;
     const sent = JSON.parse(post.body) as { userId: string; role: string; wrappedVaultKey: string };
-    expect(sent.userId).toBe("bob-id");
+    expect(sent.userId).toBe(bobUserId);
     expect(sent.role).toBe("editor");
     expect(sent.wrappedVaultKey.length).toBeGreaterThan(100);
   }, 30_000);
@@ -76,10 +77,10 @@ describe("SharePanel", () => {
         const method = init?.method ?? "GET";
         calls.push({ method, url, body: String(init?.body ?? "") });
         if (url.includes("/members") && method === "GET") {
-          return jsonResponse(removed ? [] : [{ userId: "bob-id", email: "bob@example.test", displayName: "Bob", role: "editor" }]);
+          return jsonResponse(removed ? [] : [{ userId: bobUserId, email: "bob@example.test", displayName: "Bob", role: "editor" }]);
         }
         if (method === "PATCH") {
-          return jsonResponse({ userId: "bob-id", email: "bob@example.test", displayName: "Bob", role: "viewer" });
+          return jsonResponse({ userId: bobUserId, email: "bob@example.test", displayName: "Bob", role: "viewer" });
         }
         if (method === "DELETE") {
           removed = true;
@@ -97,6 +98,61 @@ describe("SharePanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Remove" }));
     await waitFor(() => expect(calls.some((c) => c.method === "DELETE")).toBe(true));
     await waitFor(() => expect(screen.queryByText(/Bob/)).not.toBeInTheDocument());
+  }, 30_000);
+
+  it("tells 'no such user' (404), 'too many lookups' (429) and a malformed key record apart", async () => {
+    const { state, vault } = await ownerFixture();
+    let lookupResponse: () => Response = () => jsonResponse({ title: "Not Found" }, 404);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/members")) {
+          return jsonResponse([]);
+        }
+        if (url.includes("/users/lookup")) {
+          return lookupResponse();
+        }
+        return jsonResponse({});
+      })
+    );
+    render(<SharePanel state={state} vault={vault} onLeft={vi.fn()} />);
+    const email = await screen.findByLabelText("E-mail");
+    const lookUp = () => fireEvent.click(screen.getByRole("button", { name: "Look up" }));
+    fireEvent.change(email, { target: { value: "bob@example.test" } });
+
+    lookUp();
+    expect(await screen.findByRole("alert")).toHaveTextContent("No such user in this tenant");
+
+    lookupResponse = () => jsonResponse({ title: "Too Many Requests" }, 429);
+    lookUp();
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("Too many lookups"));
+
+    lookupResponse = () => jsonResponse({ userId: bobUserId, email: "bob@example.test", displayName: "Bob", publicKey: toBase64(new Uint8Array(16)) });
+    lookUp();
+    await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent("unusable key record"));
+    expect(screen.queryByTestId("candidate-fingerprint")).not.toBeInTheDocument();
+  }, 30_000);
+
+  it("a 409 on a role change shows the server's reason, not the generic text", async () => {
+    const { state, vault } = await ownerFixture();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.includes("/members") && method === "GET") {
+          return jsonResponse([{ userId: bobUserId, email: "bob@example.test", displayName: "Bob", role: "owner" }]);
+        }
+        if (method === "PATCH") {
+          return jsonResponse({ title: "A shared vault keeps at least one Owner." }, 409);
+        }
+        return jsonResponse({});
+      })
+    );
+    render(<SharePanel state={state} vault={vault} onLeft={vi.fn()} />);
+    fireEvent.change(await screen.findByLabelText("Role of bob@example.test"), { target: { value: "viewer" } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("A shared vault keeps at least one Owner.");
   }, 30_000);
 
   it("a non-owner sees a Leave vault button, not owner controls, and it calls onLeft", async () => {

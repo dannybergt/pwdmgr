@@ -6,7 +6,7 @@ import { KDF_MINIMUM } from "../crypto/kdf";
 import { KeyringError, enrol, generateVaultKey, importVaultKey, vaultKeyContext, wrapKeyForPublicKey } from "../crypto/keyring";
 import { unlockWithPassphrase, vaultNameAad } from "./unlockFlow";
 
-const me: Me = { userId: "8d1b6a9c-0000-4000-8000-000000000001", tenantId: "t", tenantSlug: "dev", email: "a@b.c", displayName: "A" };
+const me: Me = { userId: "8d1b6a9c-0000-4000-8000-000000000001", tenantId: "t", tenantSlug: "dev", email: "a@b.c", displayName: "A", role: "user", mustChangePassword: false };
 
 function stubVaultCreatePost(posted: Array<{ url: string; body: unknown }>) {
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -82,6 +82,34 @@ describe("unlockWithPassphrase", () => {
     expect(bad.key).toBeNull();
     // The active vault is the one that actually opened.
     expect(state.activeVaultId).toBe(goodVaultId);
+  }, 30_000);
+
+  it("an unknown vault type from the server is treated as shared, never as personal", async () => {
+    const { record, unlocked } = await enrol("unknown type passphrase", me.userId, KDF_MINIMUM);
+    const wire = {
+      cryptoVersion: 1,
+      kdf: { algorithm: "argon2id", ...record.kdfParams },
+      kdfSalt: toBase64(record.kdfSalt),
+      publicKey: toBase64(record.publicKey),
+      encryptedPrivateKey: toBase64(record.encryptedPrivateKey)
+    };
+    const personalId = "8d1b6a9c-0000-4000-8000-0000000000dd";
+    const oddId = "8d1b6a9c-0000-4000-8000-0000000000ee";
+    const vaultList: VaultWire[] = [];
+    for (const [id, type, name] of [
+      [personalId, "personal", "Personal"],
+      [oddId, "archive", "Odd"]
+    ] as const) {
+      const rawKey = generateVaultKey();
+      const wrapped = await wrapKeyForPublicKey(rawKey, unlocked.publicKey, vaultKeyContext(me.tenantId, id, me.userId));
+      const nameCiphertext = await aeadSeal(await importVaultKey(rawKey), utf8Encode(name), vaultNameAad(me.tenantId, id));
+      vaultList.push({ id, type, nameCiphertext: toBase64(nameCiphertext), cryptoVersion: 1, keyVersion: 1, wrappedVaultKey: toBase64(wrapped), role: "owner" });
+    }
+    vi.stubGlobal("fetch", stubVaultCreatePost([]));
+
+    const state = await unlockWithPassphrase("unknown type passphrase", me, wire, vaultList);
+    expect(state.vaults.find((v) => v.id === oddId)!.type).toBe("shared");
+    expect(state.vaults.find((v) => v.id === personalId)!.type).toBe("personal");
   }, 30_000);
 
   it("all vaults unreadable: no passphrase error (the keyring opened fine)", async () => {

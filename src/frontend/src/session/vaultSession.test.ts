@@ -18,7 +18,7 @@ function vault(overrides: Partial<UnlockedVault> = {}): UnlockedVault {
 
 function makeState(vaults: UnlockedVault[]): UnlockedState {
   return {
-    me: { userId: "u", tenantId: "t", tenantSlug: "dev", email: "a@b.c", displayName: "A" },
+    me: { userId: "u", tenantId: "t", tenantSlug: "dev", email: "a@b.c", displayName: "A", role: "user", mustChangePassword: false },
     keyring: {} as never,
     vaults,
     activeVaultId: vaults[0]!.id

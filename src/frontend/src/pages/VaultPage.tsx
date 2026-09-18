@@ -100,9 +100,15 @@ export function VaultPage({ state, onLock, onLogout }: { state: UnlockedState; o
   async function createVault(event: FormEvent) {
     event.preventDefault();
     setError(null);
+    const vaultName = newVaultName.trim();
+    if (!vaultName) {
+      // `required` on the input accepts whitespace-only values; the trimmed name is what is stored.
+      setError("Give the vault a name.");
+      return;
+    }
     setCreatingVault(true);
     try {
-      const created = await createSharedVault(state.me, state.keyring, newVaultName.trim());
+      const created = await createSharedVault(state.me, state.keyring, vaultName);
       session.addVault(created);
       setNewVaultName("");
       setNewVaultOpen(false);

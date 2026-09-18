@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Me } from "../api/types";
 import { KDF_MINIMUM } from "../crypto/kdf";
@@ -7,7 +7,7 @@ import { enrol, generateVaultKey, importVaultKey } from "../crypto/keyring";
 import type { UnlockedState, UnlockedVault } from "../session/vaultSession";
 import { VaultPage } from "./VaultPage";
 
-const me: Me = { userId: "8d1b6a9c-0000-4000-8000-000000000001", tenantId: "t", tenantSlug: "dev", email: "alice@example.test", displayName: "Alice" };
+const me: Me = { userId: "8d1b6a9c-0000-4000-8000-000000000001", tenantId: "t", tenantSlug: "dev", email: "alice@example.test", displayName: "Alice", role: "user", mustChangePassword: false };
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -75,6 +75,19 @@ describe("VaultPage role-based controls", () => {
     const state = await stateWith([vault]);
     render(<VaultPage state={state} onLock={vi.fn()} onLogout={vi.fn()} />);
     expect(await screen.findByRole("button", { name: "Look up" })).toBeInTheDocument();
+  }, 30_000);
+
+  it("rejects a whitespace-only shared-vault name without a request", async () => {
+    stubEmptyApi();
+    const vault = await vaultOf({ type: "shared", role: "owner", name: "Team" });
+    const state = await stateWith([vault]);
+    render(<VaultPage state={state} onLock={vi.fn()} onLogout={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "New shared vault" }));
+    fireEvent.change(await screen.findByLabelText("Vault name"), { target: { value: "   " } });
+    fireEvent.submit(screen.getByRole("form", { name: "New shared vault" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Give the vault a name.");
+    const posted = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(([, init]) => (init as RequestInit | undefined)?.method === "POST");
+    expect(posted).toHaveLength(0);
   }, 30_000);
 
   it("shows a vault selector once there is more than one vault", async () => {

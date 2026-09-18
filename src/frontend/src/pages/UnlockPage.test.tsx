@@ -7,7 +7,7 @@ import { KDF_MINIMUM } from "../crypto/kdf";
 import { enrol } from "../crypto/keyring";
 import { UnlockPage } from "./UnlockPage";
 
-const me: Me = { userId: "8d1b6a9c-0000-4000-8000-000000000001", tenantId: "t", tenantSlug: "dev", email: "alice@example.test", displayName: "Alice" };
+const me: Me = { userId: "8d1b6a9c-0000-4000-8000-000000000001", tenantId: "t", tenantSlug: "dev", email: "alice@example.test", displayName: "Alice", role: "user", mustChangePassword: false };
 
 afterEach(() => vi.unstubAllGlobals());
 
