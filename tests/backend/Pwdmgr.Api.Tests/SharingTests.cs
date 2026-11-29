@@ -24,7 +24,9 @@ public sealed class SharingTests(ApiFactory factory) : IClassFixture<ApiFactory>
 
     private static Uri MemberUri(Guid vaultId, Guid userId) => new($"/api/v1/vaults/{vaultId}/members/{userId}", UriKind.Relative);
 
-    private static Uri LookupUri(string email) => new($"/api/v1/users/lookup?email={Uri.EscapeDataString(email)}", UriKind.Relative);
+    private static readonly Uri Lookup = new("/api/v1/users/lookup", UriKind.Relative);
+
+    private static Task<HttpResponseMessage> LookupAsync(HttpClient client, string email) => client.PostAsJsonAsync(Lookup, new UserLookupRequest(email), TestContext.Current.CancellationToken);
 
     private static Uri SecretsUri(Guid vaultId) => new($"/api/v1/vaults/{vaultId}/secrets", UriKind.Relative);
 
@@ -59,7 +61,9 @@ public sealed class SharingTests(ApiFactory factory) : IClassFixture<ApiFactory>
         var vault = (await createdVault.Content.ReadFromJsonAsync<VaultDto>(TestContext.Current.CancellationToken))!;
 
         var (bob, bobId) = await NewMemberAsync(0x02);
-        var lookup = await alice.GetFromJsonAsync<UserLookupDto>(LookupUri(GetEmail(bobId)), TestContext.Current.CancellationToken);
+        var lookupResponse = await LookupAsync(alice, GetEmail(bobId));
+        Assert.Equal(HttpStatusCode.OK, lookupResponse.StatusCode);
+        var lookup = await lookupResponse.Content.ReadFromJsonAsync<UserLookupDto>(TestContext.Current.CancellationToken);
         Assert.Equal(bobId, lookup!.UserId);
 
         var addBob = await alice.PostAsJsonAsync(MembersUri(vault.Id), new AddMemberRequest(bobId, "editor", B64(92, 0x0b)), TestContext.Current.CancellationToken);
@@ -215,13 +219,13 @@ public sealed class SharingTests(ApiFactory factory) : IClassFixture<ApiFactory>
         var client = await factory.CreateAuthenticatedClientAsync(email);
         Assert.Equal(HttpStatusCode.Created, (await client.PutAsJsonAsync(Keyring, ValidKeyring(0x51), TestContext.Current.CancellationToken)).StatusCode);
 
-        var exactDifferentCase = await owner.GetAsync(LookupUri(email.ToUpperInvariant()), TestContext.Current.CancellationToken);
+        var exactDifferentCase = await LookupAsync(owner, email.ToUpperInvariant());
         Assert.Equal(HttpStatusCode.OK, exactDifferentCase.StatusCode);
 
-        var prefix = await owner.GetAsync(LookupUri(email[..5]), TestContext.Current.CancellationToken);
+        var prefix = await LookupAsync(owner, email[..5]);
         Assert.Equal(HttpStatusCode.NotFound, prefix.StatusCode);
 
-        var unknown = await owner.GetAsync(LookupUri($"nobody-{Guid.NewGuid():N}@example.test"), TestContext.Current.CancellationToken);
+        var unknown = await LookupAsync(owner, $"nobody-{Guid.NewGuid():N}@example.test");
         Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
     }
 

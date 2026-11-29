@@ -43,6 +43,14 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
     {
         options.KnownNetworks.Add(Microsoft.AspNetCore.HttpOverrides.IPNetwork.Parse(cidr));
     }
+    // Walk the whole X-Forwarded-For chain, one hop per *known* proxy, and stop at the first
+    // address that is not one: with an outer reverse proxy in front of Traefik the header reads
+    // "client, outer-proxy" and the default limit of one hop would report the outer proxy as
+    // the client (one throttle bucket for everybody). A spoofed entry left of the real client is
+    // never reached because the client itself is not a known proxy. Only Traefik appends to
+    // X-Forwarded-Proto, so the two headers are not symmetric on purpose.
+    options.ForwardLimit = null;
+    options.RequireHeaderSymmetry = false;
 });
 
 // Largest legitimate body: a 64 KiB secret payload as Base64 inside JSON (~90 KiB).

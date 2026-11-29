@@ -16,16 +16,24 @@ services:
       - --providers.file.filename=/etc/traefik/dynamic.yaml
       - --entrypoints.web.address=:8080
       - --entrypoints.websecure.address=:8443
+      # Behind an outer reverse proxy (OPERATIONS.md "Behind an outer reverse proxy") Traefik must
+      # take the client address from that proxy's X-Forwarded-For, or the login throttle counts
+      # every user as one client. Default is a loopback CIDR = trust nobody.
+      - --entrypoints.websecure.forwardedHeaders.trustedIPs=${PWDMGR_TRUSTED_PROXIES:-127.0.0.1/32}
       - --entrypoints.traefik.address=:9000
       - --ping=true
       - --ping.entrypoint=traefik
       - --accesslog=true
       - --accesslog.format=json
+      # Query strings never reach the proxy log (defence in depth — no route carries PII in a
+      # query string today; the user lookup is a POST for exactly that reason, SECURITY.md).
+      - --accesslog.fields.queryparameters.defaultmode=drop
       - --log.level=INFO
     ports:
       # http only on localhost (curl, dev); the client needs https for WebCrypto anyway.
       - "127.0.0.1:8080:8080"
-      - "8443:8443"
+      # Host port is a knob because many stacks share a host; the container side stays 8443.
+      - "${PWDMGR_HTTPS_PORT:-8443}:8443"
     volumes:
       - ./traefik/dynamic.yaml:/etc/traefik/dynamic.yaml:ro,z
     networks:
@@ -54,6 +62,9 @@ services:
       Database__MigrateOnStartup: "true"
       Auth__CookieSecurePolicy: SameAsRequest
       Forwarded__KnownNetworks__0: ${PWDMGR_PROXY_NETWORK:-172.16.0.0/12}
+      # The outer proxy's address (one CIDR) must be a known hop for the API too, or the chain
+      # walk stops at it. Same value as Traefik's trustedIPs above; loopback = no outer proxy.
+      Forwarded__KnownNetworks__1: ${PWDMGR_TRUSTED_PROXIES:-127.0.0.1/32}
       Seed__Enabled: ${SEED_ENABLED:-true}
       Seed__AdminPassword: ${SEED_ADMIN_PASSWORD:?copy infra/compose/.env.example to .env}
       # First-run bootstrap (ADR-0010): empty/false by default, so the dev stack keeps using the

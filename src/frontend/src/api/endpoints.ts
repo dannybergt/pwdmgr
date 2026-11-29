@@ -1,5 +1,5 @@
 import { api } from "./client";
-import type { AdminPasswordReset, AdminUser, CreatedAdminUser, KeyringWire, Me, SecretSummaryWire, SecretVersionWire, VaultWire } from "./types";
+import type { AdminPasswordReset, AdminUser, CreatedAdminUser, KeyringWire, Me, SecretSummaryWire, SecretVersionWire, UserLookupWire, VaultMemberWire, VaultWire } from "./types";
 
 export const auth = {
   login: (tenantSlug: string, email: string, password: string) =>
@@ -27,8 +27,23 @@ export const keyring = {
 
 export const vaults = {
   list: () => api<VaultWire[]>("GET", "/vaults"),
-  create: (id: string, nameCiphertext: string, wrappedVaultKey: string) =>
-    api<VaultWire>("POST", "/vaults", { id, type: "personal", nameCiphertext, wrappedVaultKey })
+  create: (id: string, type: "personal" | "shared", nameCiphertext: string, wrappedVaultKey: string) =>
+    api<VaultWire>("POST", "/vaults", { id, type, nameCiphertext, wrappedVaultKey })
+};
+
+export const vaultMembers = {
+  list: (vaultId: string) => api<VaultMemberWire[]>("GET", `/vaults/${vaultId}/members`),
+  add: (vaultId: string, body: { userId: string; role: string; wrappedVaultKey: string }) =>
+    api<VaultMemberWire>("POST", `/vaults/${vaultId}/members`, body),
+  updateRole: (vaultId: string, userId: string, role: string) =>
+    api<VaultMemberWire>("PATCH", `/vaults/${vaultId}/members/${userId}`, { role }),
+  remove: (vaultId: string, userId: string) => api<void>("DELETE", `/vaults/${vaultId}/members/${userId}`)
+};
+
+/** The only route that reveals another account (ADR-0011); exact e-mail match, same tenant, server-side rate-limited. */
+export const userLookup = {
+  // POST on purpose: the e-mail travels in the body, never in a URL that every hop's access log keeps.
+  find: (email: string) => api<UserLookupWire>("POST", "/users/lookup", { email })
 };
 
 export const secrets = {

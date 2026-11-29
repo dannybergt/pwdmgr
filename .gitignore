@@ -50,3 +50,6 @@ test-results/
 playwright-report/
 # Claude-Code-Worktrees (executor-Subagents, AGENTS.md §4 Phase 3)
 .claude/worktrees/
+
+# Vitest reporter output (e.g. --reporter=json)
+.vitest/

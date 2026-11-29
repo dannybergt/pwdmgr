@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
 using System.Net.Http.Json;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -49,6 +51,9 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 
     /// <summary>Trust X-Forwarded-For from the in-process test client so client-address partitioning can be exercised.</summary>
     protected virtual bool TrustForwardedHeaders => false;
+
+    /// <summary>Explicit proxy networks plus a fake peer address per request (<see cref="FakeRemoteIpStartupFilter"/>), for the multi-hop forwarded-header tests. Empty = not installed.</summary>
+    protected virtual string[] KnownNetworks => [];
 
     /// <summary>Hosting environment; Development mirrors the compose stack (seed stays off).</summary>
     protected virtual string EnvironmentName => Environments.Production;
@@ -109,6 +114,16 @@ public class ApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
             // The TestServer has no remote address; trusting "everything" lets X-Forwarded-For become the client.
             builder.UseSetting("Forwarded:KnownNetworks:0", "0.0.0.0/0");
             builder.UseSetting("Forwarded:KnownNetworks:1", "::/0");
+        }
+        var index = 0;
+        foreach (var cidr in KnownNetworks)
+        {
+            builder.UseSetting($"Forwarded:KnownNetworks:{index}", cidr);
+            index += 1;
+        }
+        if (KnownNetworks.Length > 0)
+        {
+            builder.ConfigureServices(services => services.AddTransient<IStartupFilter, FakeRemoteIpStartupFilter>());
         }
         builder.UseSetting("Auth:LoginRateLimitWindow", "00:10:00");
         builder.UseSetting("Seed:Enabled", "false");
@@ -211,6 +226,31 @@ public sealed class WriteLimitApiFactory : ApiFactory
 public sealed class DevelopmentApiFactory : ApiFactory
 {
     protected override string EnvironmentName => Environments.Development;
+}
+
+/// <summary>Traefik-like inner proxy net (10.0.0.0/8) and one outer proxy (192.0.2.0/24) known; the peer address comes from the <c>X-Test-Remote-Ip</c> header.</summary>
+public sealed class OuterProxyApiFactory : ApiFactory
+{
+    protected override string[] KnownNetworks => ["10.0.0.0/8", "192.0.2.0/24"];
+}
+
+/// <summary>The TestServer has no connection address; this runs before every app middleware (startup filters wrap the pipeline) and sets the peer from a test-only header so the forwarded-header walk has a real first hop to check.</summary>
+internal sealed class FakeRemoteIpStartupFilter : IStartupFilter
+{
+    public const string HeaderName = "X-Test-Remote-Ip";
+
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+    {
+        app.Use(async (context, nextMiddleware) =>
+        {
+            if (context.Request.Headers.TryGetValue(HeaderName, out var value) && System.Net.IPAddress.TryParse(value.ToString(), out var address))
+            {
+                context.Connection.RemoteIpAddress = address;
+            }
+            await nextMiddleware(context);
+        });
+        next(app);
+    };
 }
 
 internal sealed class CaptureLoggerProvider(ConcurrentQueue<(LogLevel, string, string)> sink) : ILoggerProvider

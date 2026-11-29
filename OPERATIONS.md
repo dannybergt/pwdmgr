@@ -2,7 +2,7 @@
 
 Status: living document — operating handbook.
 
-Last update: 2026-09-15
+Last update: 2026-09-18
 
 ## Deployment targets
 
@@ -65,9 +65,19 @@ Operating without these is acceptable in dev. They are **mandatory** before any 
 ## Operating the compose stack (development / evaluation)
 
 Everything below runs on the shared Docker daemon with project name `pwdmgr` (fixed in
-`compose.yaml`, so `-p` is optional). Ports: 8080 (http, 127.0.0.1 only, redirects to https;
-`/health` is served plain for probes), 8443 (https). Preflight before every start:
-`ss -ltn | grep -E ':(8080|8443) '` must be empty.
+`compose.yaml`, so `-p` is optional — and so a *second* `pwdmgr` stack on the same host is not
+possible: the project name and the http port `127.0.0.1:8080` are both fixed, only the https host
+port is a knob). Ports: 8080 (http, 127.0.0.1 only, redirects to https; `/health` is served plain
+for probes), and the https entrypoint — host port set by `PWDMGR_HTTPS_PORT` in `.env` (default
+8443; the container side always stays 8443). The knob exists to dodge a collision with an
+*unrelated* project's 8443 on a shared host, not to run two `pwdmgr` stacks side by side.
+Preflight before every start, substituting the port actually configured:
+`ss -ltn | grep -E ":(8080|${PWDMGR_HTTPS_PORT:-8443}) "` must be empty.
+
+Without an outer reverse proxy in front of it, the stack already sees the real client (Traefik's
+direct TCP peer) and the login throttle works correctly per client — `PWDMGR_TRUSTED_PROXIES`
+only matters *behind* an outer proxy; see "Behind an outer reverse proxy" below for when and how
+to set it.
 
 ```sh
 cd infra/compose
@@ -91,6 +101,12 @@ docker compose down                       # stops containers, keeps the pgdata v
   `unhealthy` is not a restart either: an API that lost Postgres stays up as `unhealthy` with Traefik
   serving 503 — check `postgres` first, then `docker compose restart api`.
 - **Reading a problem:** every API error response carries `traceId` in W3C form (`00-<TraceId>-<SpanId>-00`); grep the API log for the middle `TraceId` segment (the JSON scope carries the bare 32 hex characters) to get the request's log scope. Login attempts appear as `Login outcome=… client=…` (never the e-mail or password); rate limiting as `outcome=rate_limited|account_throttled|busy`.
+- **Log level in any reachable deployment:** keep `Logging__LogLevel__Microsoft.AspNetCore` at
+  `Warning` or above (the shipped `appsettings.json` already defaults to it; do not lower it to
+  chase a bug and forget to revert). Warum: below `Warning`, Kestrel logs its own request line —
+  full URL, including query strings — independently of anything the application logs itself, so
+  a lowered level can put PII or session-bearing values into the log even though no application
+  code ever does.
 - **Known log noise:** one EF Core `Error` line `Failed executing DbCommand … __EFMigrationsHistory` on the very first start against an empty database; DataProtection warnings `No XML encryptor configured` / `Storing keys in a directory …` at startup (unused by the opaque-token sessions). Traefik logs `aliasHeadersStrategy is not configured` once per entrypoint.
 - **Client address behind the proxy:** the API trusts `X-Forwarded-*` only from `PWDMGR_PROXY_NETWORK` (default `172.16.0.0/12`). If `docker network inspect pwdmgr_app` shows another subnet, set it in `.env` — otherwise every client counts as one for the login throttle and cookies are never `Secure`. The startup log line `Forwarded headers trusted from …` shows what is in effect.
 - **Backup of the dev database:** `docker compose exec -T postgres pg_dump -U pwdmgr pwdmgr > pwdmgr-$(date +%F).sql`; restore into an empty database with `docker compose exec -T postgres psql -U pwdmgr -d pwdmgr < file.sql`. Backups hold ciphertext only.
@@ -99,6 +115,69 @@ docker compose down                       # stops containers, keeps the pgdata v
 - **Emergency stop:** `docker compose stop reverse-proxy` cuts all external access while the API and database keep running.
 - **Metrics:** none yet; `/metrics` answers 418 from Traefik so a scraper never sees a false 200 (see Observability).
 - **Not for the network:** the stack is Development mode with a seed admin and a self-signed certificate. A reachable deployment needs a real certificate (Traefik `tls.certificates` or ACME in `traefik/dynamic.yaml`), `ASPNETCORE_ENVIRONMENT=Production`, `SEED_ENABLED=false` and its own credentials.
+
+### Behind an outer reverse proxy
+
+Fronting the stack with another reverse proxy (the one terminating TLS for the public hostname)
+needs four things, checkable in this order:
+
+1. **Point the outer proxy at `https://<host>:${PWDMGR_HTTPS_PORT}`, not at `127.0.0.1:8080`.**
+   Traefik's plain-http entrypoint only serves `/health`; every other path gets a redirect to
+   port `8443` **hard-coded in `traefik/dynamic.yaml`**, not to whatever `PWDMGR_HTTPS_PORT` is
+   set to — pointing the outer proxy at 8080 breaks every route except the health check the
+   moment the host port differs from the container's 8443.
+2. **Close the second entry point.** `PWDMGR_HTTPS_PORT` binds on *all* interfaces by default, so
+   anything that can reach the host at all can reach the stack directly — past the outer proxy,
+   and with it past `X-Forwarded-For`/step 4 below, so such a request arrives looking exactly
+   like it came straight from the client. Outer proxy on the *same* host: set
+   `PWDMGR_HTTPS_PORT=127.0.0.1:<port>` (renders to Compose's `host_ip:host_port:container_port`
+   short-syntax form — verified). Outer proxy on *another* host: restrict the port to that host's
+   address with the local firewall instead; Compose itself cannot bind to a remote address.
+   Fertig: from any address other than the outer proxy's, `https://<host>:${PWDMGR_HTTPS_PORT}/`
+   times out or is refused, not answered.
+3. **Disable certificate verification on that one hop.** Traefik answers with its built-in
+   self-signed default certificate (see "Not for the network" above; a real certificate removes
+   this step once mounted). nginx: `proxy_ssl_verify off;` on the `location` block; Traefik as
+   the outer proxy: `serversTransport.insecureSkipVerify: true` on the transport used for this
+   backend. Fertig: `curl -sk https://<host>:${PWDMGR_HTTPS_PORT}/health/ready` from the outer
+   proxy's host returns `Healthy` — same check the compose recipe above uses, run from the other
+   side.
+4. **Set `PWDMGR_TRUSTED_PROXIES` to the outer proxy's real address** (`.env`, **one** CIDR — a
+   deliberate cap; the API walks the whole `X-Forwarded-For` chain back through known hops with
+   no fixed limit, so one entry covers both Traefik and the API, which get the same value
+   automatically) and make sure the outer proxy forwards `X-Forwarded-For`/`X-Forwarded-Proto`.
+   Which address that is depends on where the proxy runs:
+   - **Different host:** its address as it arrives at Traefik (DNAT preserves the source, so this
+     is simply the proxy's own IP).
+   - **Same host:** Traefik never sees `127.0.0.1` for it — the proxy appears as the gateway of
+     the `pwdmgr_public` Docker network. Read it with
+     `docker network inspect pwdmgr_public --format '{{range .IPAM.Config}}{{.Gateway}}{{end}}'`
+     and append `/32`. That subnet is **not pinned**: on a host running several Compose projects
+     it can change across a `down`/`up`, so re-run this command and compare it against `.env`
+     as part of the preflight before *every* start, not only the first.
+
+   **Never** a network wider than the proxy's single address (`0.0.0.0/0`, `172.16.0.0/12`, a
+   whole `/24`, …). Warum: every trusted source can put *any* value in `X-Forwarded-For`, so a
+   trusted range that also contains real clients lets them pick the client address the login
+   throttle and the audit log see for themselves — the one control this step exists to provide.
+
+   Fertig-Kriterium (verification catalogue [P14-08](docs/verification/zielkatalog.md)) — from
+   inside the proxy container, so the request's own TCP peer is the trusted loopback default:
+   ```sh
+   docker compose exec reverse-proxy wget -qO- --header 'X-Forwarded-For: 203.0.113.9' \
+     --header 'Content-Type: application/json' \
+     --post-data '{"tenantSlug":"probe","email":"x@y.z","password":"wrong"}' \
+     --no-check-certificate https://127.0.0.1:8443/api/v1/auth/login
+   docker compose logs api | grep 'tenantSlug=probe'   # client=203.0.113.9
+   ```
+   The same request run from the host itself (peer = the Docker network gateway, not a trusted
+   source) is the negative control: it shows `client=172.x.0.1` instead — Traefik discarded the
+   header because the sender is not in `PWDMGR_TRUSTED_PROXIES`.
+
+Before this is reachable from a real network, the "Not for the network" requirements above still
+apply (`ASPNETCORE_ENVIRONMENT=Production`, `SEED_ENABLED=false`, own credentials, bootstrap via
+ADR-0010 — see "First run" below) — an outer proxy changes how traffic arrives, not whether the
+stack behind it is production-ready.
 
 ### First run — onboarding without the dev seed (ADR-0010)
 
