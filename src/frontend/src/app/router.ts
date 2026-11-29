@@ -1,10 +1,10 @@
 import { useEffect, useState } from "react";
 
-/** Three routes, no library: /login, /unlock, /vault. */
-export type Route = "/login" | "/unlock" | "/vault";
+/** Five routes, no library: /login, /password, /unlock, /vault, /admin. */
+export type Route = "/login" | "/password" | "/unlock" | "/vault" | "/admin";
 
 function normalise(path: string): Route {
-  return path === "/unlock" || path === "/vault" ? path : "/login";
+  return path === "/password" || path === "/unlock" || path === "/vault" || path === "/admin" ? path : "/login";
 }
 
 /** State-driven redirects replace the entry so Back never lands on a screen the state forbids. */

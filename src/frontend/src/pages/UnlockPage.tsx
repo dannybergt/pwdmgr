@@ -3,6 +3,7 @@ import { ApiError } from "../api/client";
 import { auth, keyring as keyringApi, vaults as vaultsApi } from "../api/endpoints";
 import type { KeyringWire, Me, VaultWire } from "../api/types";
 import { MIN_PASSPHRASE_LENGTH } from "../app/passphraseRules";
+import { navigate } from "../app/router";
 import { enrolAndCreateVault, unlockWithPassphrase } from "../app/unlockFlow";
 import { KeyringError } from "../crypto/keyring";
 import type { UnlockedState } from "../session/vaultSession";
@@ -87,7 +88,11 @@ export function UnlockPage({ me, onUnlocked, onLogout }: { me: Me; onUnlocked: (
   return (
     <main className="shell narrow">
       <h1>{mode.kind === "loading" ? "Loading your keyring" : mode.kind === "enrol" ? "Create your vault passphrase" : "Unlock your vault"}</h1>
-      <p className="muted">Signed in as {me.email} ({me.tenantSlug}). <button type="button" className="link" onClick={logout}>Sign out</button></p>
+      <p className="muted">
+        Signed in as {me.email} ({me.tenantSlug}).{" "}
+        {me.role === "tenantAdmin" && <button type="button" className="link" onClick={() => navigate("/admin")}>Admin</button>}{" "}
+        <button type="button" className="link" onClick={logout}>Sign out</button>
+      </p>
       {mode.kind === "loading" && !error && <p className="muted">One moment…</p>}
       {mode.kind !== "loading" && (
         <form onSubmit={submit} aria-label={mode.kind === "enrol" ? "Enrol" : "Unlock"}>

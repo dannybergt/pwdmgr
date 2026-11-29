@@ -4,6 +4,35 @@ export interface Me {
   tenantSlug: string;
   email: string;
   displayName: string;
+  // Optional so literals in tests/other slices that predate slice #13 (e.g. unlockFlow.test.ts,
+  // UnlockPage.test.tsx) keep type-checking without touching those files (outside this slice's
+  // `pfade`). Server (`/auth/me`) always sends both.
+  role?: "user" | "tenantAdmin";
+  mustChangePassword?: boolean;
+}
+
+export interface AdminUser {
+  id: string;
+  email: string;
+  displayName: string;
+  role: "user" | "tenantAdmin";
+  status: "active" | "disabled" | "locked" | "pendingDeletion";
+  createdAt: string;
+  hasKeyring: boolean;
+}
+
+/** The one-time password is present exactly here, exactly once (ADR-0010); never persisted. */
+export interface CreatedAdminUser {
+  id: string;
+  email: string;
+  displayName: string;
+  role: "user" | "tenantAdmin";
+  initialPassword: string;
+}
+
+export interface AdminPasswordReset {
+  id: string;
+  newPassword: string;
 }
 
 export interface KeyringWire {

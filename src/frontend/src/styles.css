@@ -108,13 +108,24 @@ label {
 }
 
 input,
-textarea {
+textarea,
+select {
   font: inherit;
   padding: 0.55rem 0.7rem;
   border-radius: 0.5rem;
   border: 1px solid rgba(246, 239, 228, 0.25);
   background: rgba(0, 0, 0, 0.25);
   color: inherit;
+}
+
+code {
+  display: inline-block;
+  padding: 0.4rem 0.6rem;
+  border-radius: 0.4rem;
+  background: rgba(0, 0, 0, 0.35);
+  font-size: 1.05rem;
+  letter-spacing: 0.02em;
+  word-break: break-all;
 }
 
 button {

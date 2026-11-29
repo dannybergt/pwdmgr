@@ -1,5 +1,6 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { auth } from "../api/endpoints";
+import { navigate } from "../app/router";
 import { type PasswordPayload, type SecretListItem, createSecret, deleteSecret, listSecrets, readSecret } from "../app/secretFlow";
 import type { UnlockedState } from "../session/vaultSession";
 
@@ -75,6 +76,9 @@ export function VaultPage({ state, onLock, onLogout }: { state: UnlockedState; o
           <h1>Secrets</h1>
         </div>
         <div className="actions">
+          {state.me.role === "tenantAdmin" && (
+            <button type="button" className="secondary" onClick={() => navigate("/admin")}>Admin</button>
+          )}
           <button type="button" onClick={onLock}>Lock</button>
           <button type="button" className="secondary" onClick={logout}>Sign out</button>
         </div>
