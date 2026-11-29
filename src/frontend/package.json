@@ -8,7 +8,7 @@
     "build": "tsc -b && tsc -p bench && tsc -p e2e --noEmit && vite build",
     "e2e": "playwright test",
     "preview": "vite preview --host 0.0.0.0",
-    "lint": "eslint .",
+    "lint": "eslint . --max-warnings 0",
     "test": "vitest run",
     "bench:kdf": "tsx bench/kdf-node.ts"
   },
@@ -21,6 +21,7 @@
     "react-dom": "^19.3.0"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
     "@playwright/test": "1.63.0",
     "@testing-library/jest-dom": "^7.0.1",
     "@testing-library/react": "^16.3.3",
@@ -29,9 +30,11 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.1.1",
     "eslint": "^10.10.0",
+    "eslint-plugin-react-hooks": "^7.1.1",
     "jsdom": "^30.0.1",
     "tsx": "^4.20.0",
     "typescript": "^6.0.3",
+    "typescript-eslint": "^8.70.0",
     "vite": "^8.3.0",
     "vitest": "^5.0.0"
   }
