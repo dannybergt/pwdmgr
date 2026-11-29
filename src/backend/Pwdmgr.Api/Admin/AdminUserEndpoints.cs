@@ -28,7 +28,7 @@ public sealed record PasswordResetDto(Guid Id, string NewPassword);
 /// and password-resets users of their own tenant. Every route filters to the caller's tenant
 /// through the same EF global query filter every other endpoint relies on — a foreign tenant's
 /// user id is indistinguishable from one that does not exist (404), matching the vault/secret
-/// routes' "wrapped key or 404" pattern (<see cref="Vaults.VaultEndpoints.AccessibleVaults{T}"/>).
+/// routes' "wrapped key or 404" pattern (<see cref="Vaults.VaultAccess"/>).
 /// </summary>
 public static class AdminUserEndpoints
 {

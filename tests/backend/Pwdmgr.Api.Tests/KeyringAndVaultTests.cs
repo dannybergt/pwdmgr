@@ -100,6 +100,8 @@ public sealed class KeyringAndVaultTests(ApiFactory factory) : IClassFixture<Api
         Assert.Equal("personal", vault.Type);
         Assert.Equal(1, vault.KeyVersion);
         Assert.Equal(B64(92, 0x0b), vault.WrappedVaultKey);
+        // The creator is the vault's Owner from creation (ADR-0011) — personal vaults get this too.
+        Assert.Equal("owner", vault.Role);
 
         var mine = await owner.GetFromJsonAsync<List<VaultDto>>(Vaults, TestContext.Current.CancellationToken);
         Assert.Contains(mine!, v => v.Id == vault.Id && v.NameCiphertext == B64(40, 0x0a));
@@ -107,7 +109,13 @@ public sealed class KeyringAndVaultTests(ApiFactory factory) : IClassFixture<Api
         var theirs = await other.GetFromJsonAsync<List<VaultDto>>(Vaults, TestContext.Current.CancellationToken);
         Assert.DoesNotContain(theirs!, v => v.Id == vault.Id);
 
-        Assert.Equal(HttpStatusCode.BadRequest, (await owner.PostAsJsonAsync(Vaults, new CreateVaultRequest(Guid.NewGuid(), "shared", B64(40), B64(92)), TestContext.Current.CancellationToken)).StatusCode);
+        // "shared" is a valid type (ADR-0011) — an unrecognised type still is not.
+        var sharedResponse = await owner.PostAsJsonAsync(Vaults, new CreateVaultRequest(Guid.NewGuid(), "shared", B64(40), B64(92)), TestContext.Current.CancellationToken);
+        Assert.Equal(HttpStatusCode.Created, sharedResponse.StatusCode);
+        var shared = await sharedResponse.Content.ReadFromJsonAsync<VaultDto>(TestContext.Current.CancellationToken);
+        Assert.Equal("shared", shared!.Type);
+        Assert.Equal("owner", shared.Role);
+        Assert.Equal(HttpStatusCode.BadRequest, (await owner.PostAsJsonAsync(Vaults, new CreateVaultRequest(Guid.NewGuid(), "recovery", B64(40), B64(92)), TestContext.Current.CancellationToken)).StatusCode);
 
         // Client-chosen id is honoured once, conflicts afterwards, and must not be empty.
         Assert.Equal(HttpStatusCode.Conflict, (await owner.PostAsJsonAsync(Vaults, new CreateVaultRequest(vault.Id, "personal", B64(40), B64(92)), TestContext.Current.CancellationToken)).StatusCode);

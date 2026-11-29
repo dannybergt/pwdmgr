@@ -51,7 +51,7 @@ public sealed class UserRolesMigrationTests(PostgresDatabase db) : IClassFixture
         }
 
         await migrator.MigrateAsync("UserRoles", TestContext.Current.CancellationToken);
-        Assert.Empty(await context.Database.GetPendingMigrationsAsync(TestContext.Current.CancellationToken));
+        Assert.DoesNotContain(await context.Database.GetPendingMigrationsAsync(TestContext.Current.CancellationToken), m => m.EndsWith("_UserRoles", StringComparison.Ordinal));
 
         await using (var connection = new NpgsqlConnection(db.ConnectionString))
         {

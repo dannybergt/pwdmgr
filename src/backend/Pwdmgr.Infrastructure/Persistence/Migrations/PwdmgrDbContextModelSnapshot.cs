@@ -596,6 +596,60 @@ namespace Pwdmgr.Infrastructure.Persistence.Migrations
                         });
                 });
 
+            modelBuilder.Entity("Pwdmgr.Domain.Vaults.VaultMember", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid>("GrantedBy")
+                        .HasColumnType("uuid")
+                        .HasColumnName("granted_by");
+
+                    b.Property<int>("Role")
+                        .HasColumnType("integer")
+                        .HasColumnName("role");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("tenant_id");
+
+                    b.Property<DateTimeOffset?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<Guid>("VaultId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("vault_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_vault_members");
+
+                    b.HasIndex("TenantId", "GrantedBy")
+                        .HasDatabaseName("ix_vault_members_tenant_id_granted_by");
+
+                    b.HasIndex("TenantId", "UserId")
+                        .HasDatabaseName("ix_vault_members_tenant_id_user_id");
+
+                    b.HasIndex("TenantId", "VaultId", "UserId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_vault_members_tenant_vault_user");
+
+                    b.ToTable("vault_members", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_vault_members_role", "role IN (1,2,3)");
+                        });
+                });
+
             modelBuilder.Entity("Pwdmgr.Domain.Crypto.UserKeyring", b =>
                 {
                     b.HasOne("Pwdmgr.Domain.Tenants.Tenant", null)
@@ -730,6 +784,40 @@ namespace Pwdmgr.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_vaults_tenants_tenant_id");
+                });
+
+            modelBuilder.Entity("Pwdmgr.Domain.Vaults.VaultMember", b =>
+                {
+                    b.HasOne("Pwdmgr.Domain.Tenants.Tenant", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_vault_members_tenants_tenant_id");
+
+                    b.HasOne("Pwdmgr.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "GrantedBy")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_vault_members_users_tenant_id_granted_by");
+
+                    b.HasOne("Pwdmgr.Domain.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "UserId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_vault_members_users_tenant_id_user_id");
+
+                    b.HasOne("Pwdmgr.Domain.Vaults.Vault", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "VaultId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_vault_members_vaults_tenant_id_vault_id");
                 });
 #pragma warning restore 612, 618
         }

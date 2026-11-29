@@ -71,6 +71,58 @@ public sealed class BootstrapTests
     }
 
     [Fact]
+    public async Task AdminPassword_one_below_the_policy_minimum_throws_and_creates_no_tenant()
+    {
+        PostgresDatabase.SkipUnlessConfigured();
+        await using var db = new PostgresDatabase();
+        await db.InitializeAsync();
+        await using var context = db.CreateContext();
+        await context.Database.MigrateAsync(TestContext.Current.CancellationToken);
+
+        var options = Options.Create(new BootstrapOptions
+        {
+            Enabled = true,
+            TenantSlug = $"boot-{Guid.NewGuid():N}"[..20],
+            TenantDisplayName = "Too Short",
+            AdminEmail = "short@bootstrapped.test",
+            // One character short of PasswordPolicy.MinimumLength, built from the same parts as TestPassword.
+            AdminDisplayName = "Root Admin", AdminPassword = TestPassword("short")[..(PasswordPolicy.MinimumLength - 1)]
+        });
+
+        var provisioner = new TenantProvisioner(context, new Argon2PasswordHasher());
+        var seeder = new BootstrapSeeder(context, provisioner, options, new ListLogger<BootstrapSeeder>());
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => seeder.RunAsync(TestContext.Current.CancellationToken));
+        Assert.Equal(0, await context.Tenants.IgnoreQueryFilters().CountAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
+    public async Task AdminPassword_exactly_at_the_policy_minimum_succeeds()
+    {
+        PostgresDatabase.SkipUnlessConfigured();
+        await using var db = new PostgresDatabase();
+        await db.InitializeAsync();
+        await using var context = db.CreateContext();
+        await context.Database.MigrateAsync(TestContext.Current.CancellationToken);
+
+        var options = Options.Create(new BootstrapOptions
+        {
+            Enabled = true,
+            TenantSlug = $"boot-{Guid.NewGuid():N}"[..20],
+            TenantDisplayName = "Exactly At Floor",
+            AdminEmail = "floor@bootstrapped.test",
+            AdminDisplayName = "Root Admin", AdminPassword = TestPassword("floor")[..PasswordPolicy.MinimumLength]
+        });
+
+        var provisioner = new TenantProvisioner(context, new Argon2PasswordHasher());
+        var seeder = new BootstrapSeeder(context, provisioner, options, new ListLogger<BootstrapSeeder>());
+
+        var created = await seeder.RunAsync(TestContext.Current.CancellationToken);
+        Assert.True(created);
+        Assert.Equal(1, await context.Tenants.CountAsync(TestContext.Current.CancellationToken));
+    }
+
+    [Fact]
     public async Task A_populated_database_is_a_no_op_regardless_of_bootstrap_options()
     {
         PostgresDatabase.SkipUnlessConfigured();

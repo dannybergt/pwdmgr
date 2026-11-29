@@ -20,9 +20,11 @@ public sealed record SecretSummaryDto(Guid Id, Guid VaultId, string Type, string
 public sealed record SecretVersionDto(Guid SecretId, Guid VaultId, int VersionNo, string PayloadCiphertext, string WrappedDek, string AadHash, int CryptoVersion, DateTimeOffset CreatedAt);
 
 /// <summary>
-/// Ciphertext-only secret API. Every route first resolves the vault through the caller's
-/// wrapped keys, so a vault the user holds no key for is indistinguishable from a vault that
-/// does not exist (404). Versions are immutable; there is deliberately no PUT.
+/// Ciphertext-only secret API. Every route first resolves the vault through
+/// <see cref="VaultAccess"/> (membership + role), so a vault the user is not a member of is
+/// indistinguishable from a vault that does not exist (404); a member whose role is too weak
+/// for the route gets 403 instead — existence is already known once someone is a member.
+/// Versions are immutable; there is deliberately no PUT.
 /// </summary>
 public static class SecretEndpoints
 {
@@ -43,12 +45,22 @@ public static class SecretEndpoints
         return api;
     }
 
-    private static IQueryable<Vault> AccessibleVaults(PwdmgrDbContext db, ICurrentUser user) =>
-        VaultEndpoints.AccessibleVaults(db, user, (_, v) => v);
+    /// <summary>The secret plus the caller's role on its vault, or <c>null</c> when they are not a member — reused by every secret-scoped route so 404-vs-403 is decided in one place. Two round trips (secret, then <see cref="VaultAccess.RoleOfAsync"/>) rather than one bigger join: EF Core cannot push a third join's key selector through the already-projected <see cref="VaultAccess.AccessibleVaults"/> tuple reliably, and a secret lookup by primary key is cheap.</summary>
+    private static async Task<(Secret Secret, VaultRole Role)?> FindWithRoleAsync(PwdmgrDbContext db, ICurrentUser user, Guid secretId, CancellationToken cancellationToken)
+    {
+        var secret = await db.Secrets.SingleOrDefaultAsync(s => s.Id == secretId && s.Status == SecretStatus.Active, cancellationToken);
+        if (secret is null)
+        {
+            return null;
+        }
+
+        var role = await VaultAccess.RoleOfAsync(db, user, secret.VaultId, cancellationToken);
+        return role is null ? null : (secret, role.Value);
+    }
 
     private static async Task<IResult> ListAsync(Guid vaultId, ICurrentUser user, PwdmgrDbContext db, CancellationToken cancellationToken)
     {
-        if (!await AccessibleVaults(db, user).AnyAsync(v => v.Id == vaultId, cancellationToken))
+        if (await VaultAccess.RoleOfAsync(db, user, vaultId, cancellationToken) is null)
         {
             return Results.NotFound();
         }
@@ -90,9 +102,15 @@ public static class SecretEndpoints
             return Results.ValidationProblem(errors);
         }
 
-        if (!await AccessibleVaults(db, user).AnyAsync(v => v.Id == vaultId, cancellationToken))
+        var role = await VaultAccess.RoleOfAsync(db, user, vaultId, cancellationToken);
+        if (role is null)
         {
             return Results.NotFound();
+        }
+
+        if (role > VaultRole.Editor)
+        {
+            return VaultAccess.Forbidden("Editor role required to create a secret");
         }
 
         var secret = new Secret
@@ -124,12 +142,13 @@ public static class SecretEndpoints
 
     private static async Task<IResult> LatestAsync(Guid secretId, ICurrentUser user, PwdmgrDbContext db, CancellationToken cancellationToken)
     {
-        var secret = await FindAccessibleAsync(db, user, secretId, cancellationToken);
-        if (secret is null)
+        var found = await FindWithRoleAsync(db, user, secretId, cancellationToken);
+        if (found is null)
         {
             return Results.NotFound();
         }
 
+        var secret = found.Value.Secret;
         var version = await db.SecretVersions.SingleAsync(v => v.SecretId == secretId && v.VersionNo == secret.LatestVersionNo, cancellationToken);
         return Results.Ok(ToDto(version, secret.VaultId));
     }
@@ -153,11 +172,18 @@ public static class SecretEndpoints
             return Results.ValidationProblem(errors);
         }
 
-        var secret = await FindAccessibleAsync(db, user, secretId, cancellationToken);
-        if (secret is null)
+        var found = await FindWithRoleAsync(db, user, secretId, cancellationToken);
+        if (found is null)
         {
             return Results.NotFound();
         }
+
+        if (found.Value.Role > VaultRole.Editor)
+        {
+            return VaultAccess.Forbidden("Editor role required to add a version");
+        }
+
+        var secret = found.Value.Secret;
 
         // The client sealed the payload with this version number in the AAD; a stale client
         // (someone else added a version meanwhile) gets 409 and must re-read, never a renumber.
@@ -185,11 +211,18 @@ public static class SecretEndpoints
 
     private static async Task<IResult> DeleteAsync(Guid secretId, ICurrentUser user, ICurrentTenant tenant, PwdmgrDbContext db, ILoggerFactory loggerFactory, CancellationToken cancellationToken)
     {
-        var secret = await FindAccessibleAsync(db, user, secretId, cancellationToken);
-        if (secret is null)
+        var found = await FindWithRoleAsync(db, user, secretId, cancellationToken);
+        if (found is null)
         {
             return Results.NotFound();
         }
+
+        if (found.Value.Role > VaultRole.Editor)
+        {
+            return VaultAccess.Forbidden("Editor role required to delete a secret");
+        }
+
+        var secret = found.Value.Secret;
 
         // Soft delete: versions stay for audit/recovery; a hard purge is an operator action.
         secret.Status = SecretStatus.Deleted;
@@ -198,12 +231,6 @@ public static class SecretEndpoints
         Audit(loggerFactory, "secret_deleted", tenant.TenantId, user.UserId, secret.Id);
         return Results.NoContent();
     }
-
-    private static async Task<Secret?> FindAccessibleAsync(PwdmgrDbContext db, ICurrentUser user, Guid secretId, CancellationToken cancellationToken) =>
-        await db.Secrets
-            .Where(s => s.Id == secretId && s.Status == SecretStatus.Active)
-            .Join(AccessibleVaults(db, user), s => s.VaultId, v => v.Id, (s, _) => s)
-            .SingleOrDefaultAsync(cancellationToken);
 
     private sealed record VersionBlobs(byte[] Payload, byte[] WrappedDek, byte[] AadHash);
 
