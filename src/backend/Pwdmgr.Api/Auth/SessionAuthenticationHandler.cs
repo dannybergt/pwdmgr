@@ -31,13 +31,20 @@ public sealed class SessionAuthenticationHandler(
             return AuthenticateResult.Fail("invalid or expired session");
         }
 
-        requestContext.Authenticate(principal.TenantId, principal.UserId, principal.SessionId);
-        var identity = new ClaimsIdentity(
-        [
-            new Claim(ClaimTypes.NameIdentifier, principal.UserId.ToString()),
-            new Claim("tenant_id", principal.TenantId.ToString()),
-            new Claim("session_id", principal.SessionId.ToString())
-        ], SchemeName);
+        requestContext.Authenticate(principal.TenantId, principal.UserId, principal.SessionId, principal.Role, principal.MustChangePassword);
+        var claims = new List<Claim>
+        {
+            new(ClaimTypes.NameIdentifier, principal.UserId.ToString()),
+            new("tenant_id", principal.TenantId.ToString()),
+            new("session_id", principal.SessionId.ToString()),
+            new(ClaimTypes.Role, principal.Role.ToString())
+        };
+        if (principal.MustChangePassword)
+        {
+            claims.Add(new Claim(NoPendingChangeRequirement.ClaimType, "true"));
+        }
+
+        var identity = new ClaimsIdentity(claims, SchemeName);
         return AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName));
     }
 

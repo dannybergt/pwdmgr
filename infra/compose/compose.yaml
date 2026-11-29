@@ -56,6 +56,13 @@ services:
       Forwarded__KnownNetworks__0: ${PWDMGR_PROXY_NETWORK:-172.16.0.0/12}
       Seed__Enabled: ${SEED_ENABLED:-true}
       Seed__AdminPassword: ${SEED_ADMIN_PASSWORD:?copy infra/compose/.env.example to .env}
+      # First-run bootstrap (ADR-0010): empty/false by default, so the dev stack keeps using the
+      # seed above; set BOOTSTRAP_* in .env to provision a tenant without it (OPERATIONS.md).
+      Bootstrap__Enabled: ${BOOTSTRAP_ENABLED:-false}
+      Bootstrap__TenantSlug: ${BOOTSTRAP_TENANT_SLUG:-}
+      Bootstrap__TenantDisplayName: ${BOOTSTRAP_TENANT_DISPLAY_NAME:-}
+      Bootstrap__AdminEmail: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      Bootstrap__AdminPassword: ${BOOTSTRAP_ADMIN_PASSWORD:-}
     depends_on:
       postgres:
         condition: service_healthy

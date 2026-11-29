@@ -10,7 +10,7 @@ namespace Pwdmgr.Infrastructure.Auth;
 
 public sealed record LoginResult(Guid TenantId, Guid UserId, Guid SessionId, string Token);
 
-public sealed record SessionPrincipal(Guid TenantId, Guid UserId, Guid SessionId);
+public sealed record SessionPrincipal(Guid TenantId, Guid UserId, Guid SessionId, TenantRole Role, bool MustChangePassword);
 
 /// <summary>
 /// Local login and server-side session records. Runs the Argon2 verifier for unknown users
@@ -75,25 +75,31 @@ public sealed class SessionService(PwdmgrDbContext db, IPasswordHasher hasher, T
         var hash = SHA256.HashData(raw);
         var now = clock.GetUtcNow();
         // Revocation must be immediate: a disabled user or tenant invalidates every session
-        // on its next request, not only at the next login.
-        var session = await db.Sessions.IgnoreQueryFilters()
-            .Where(s => s.TokenHash == hash)
-            .Join(db.Users.IgnoreQueryFilters().Where(u => u.Status == UserStatus.Active), s => s.UserId, u => u.Id, (s, _) => s)
-            .Join(db.Tenants.Where(t => t.Status == TenantStatus.Active), s => s.TenantId, t => t.Id, (s, _) => s)
-            .SingleOrDefaultAsync(cancellationToken);
-        if (session is null || !session.IsActive(now))
+        // on its next request, not only at the next login. Left join onto local_credentials:
+        // a directory/federated user (later slice) has none, and then never has a pending
+        // change by definition.
+        var row = await (
+            from s in db.Sessions.IgnoreQueryFilters()
+            where s.TokenHash == hash
+            join u in db.Users.IgnoreQueryFilters().Where(u => u.Status == UserStatus.Active) on s.UserId equals u.Id
+            join t in db.Tenants.Where(t => t.Status == TenantStatus.Active) on s.TenantId equals t.Id
+            join c in db.LocalCredentials.IgnoreQueryFilters() on u.Id equals c.UserId into credentials
+            from c in credentials.DefaultIfEmpty()
+            select new { Session = s, u.Role, MustChangePassword = c != null && c.MustChangePassword }
+        ).SingleOrDefaultAsync(cancellationToken);
+        if (row is null || !row.Session.IsActive(now))
         {
             return null;
         }
 
         // Coarse last-seen: one write per minute per session instead of one per request.
-        if (now - session.LastSeenAt >= LastSeenGranularity)
+        if (now - row.Session.LastSeenAt >= LastSeenGranularity)
         {
-            session.LastSeenAt = now;
+            row.Session.LastSeenAt = now;
             await db.SaveChangesAsync(cancellationToken);
         }
 
-        return new SessionPrincipal(session.TenantId, session.UserId, session.Id);
+        return new SessionPrincipal(row.Session.TenantId, row.Session.UserId, row.Session.Id, row.Role, row.MustChangePassword);
     }
 
     public async Task RevokeAsync(Guid sessionId, CancellationToken cancellationToken)

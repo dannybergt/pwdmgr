@@ -33,6 +33,7 @@ Image tagging: `:main` for latest main-branch build, `:vX.Y.Z` for semver releas
 |---|---|---|
 | `POSTGRES_PASSWORD` | `infra/compose/.env` (dev stack, git-ignored), K8s Secret in cluster | Postgres `pwdmgr` user. **Never** in the image, never in repo. |
 | `SEED_ADMIN_PASSWORD` | `infra/compose/.env` (dev stack only) | Password of the Development-only seed admin `admin@dev.local`; the seed is ignored outside Development. |
+| `BOOTSTRAP_ADMIN_PASSWORD` (+ `BOOTSTRAP_ENABLED`, `BOOTSTRAP_TENANT_SLUG`, `BOOTSTRAP_ADMIN_EMAIL`) | `infra/compose/.env` (dev stack) or the deploy's secret store (production) | One-time password of the first tenant admin, created only while the `tenants` table is empty (ADR-0010). Remove after the first successful sign-in — a lingering value is inert but an operator finding (SECURITY.md). |
 | `ASPNETCORE_KESTREL__CERTIFICATES__DEFAULT__PASSWORD` | secret store | Local TLS cert password if used. |
 | `PWDMGR_PEPPER` | secret store / KMS / HSM-backed | Optional pepper for Argon2id login hashing. Not derivable from DB. |
 | `PWDMGR_AUDIT_HASH_CHAIN_SEED` | secret store | Initial seed for audit log hash chain. |
@@ -98,6 +99,46 @@ docker compose down                       # stops containers, keeps the pgdata v
 - **Metrics:** none yet; `/metrics` answers 418 from Traefik so a scraper never sees a false 200 (see Observability).
 - **Not for the network:** the stack is Development mode with a seed admin and a self-signed certificate. A reachable deployment needs a real certificate (Traefik `tls.certificates` or ACME in `traefik/dynamic.yaml`), `ASPNETCORE_ENVIRONMENT=Production`, `SEED_ENABLED=false` and its own credentials.
 
+### First run — onboarding without the dev seed (ADR-0010)
+
+A fresh deployment (no `SEED_ENABLED`, e.g. any non-development stack) has no user at all until a
+tenant is bootstrapped once. The order matters:
+
+1. **Migrate first.** Either run the migration as an explicit deploy step
+   (`dotnet ef database update`, or the API's own startup migration with
+   `Database__MigrateOnStartup=true` — the compose stack already sets this) **before** the first
+   start. The bootstrap queries the `tenants` table; on a database with no schema yet the process
+   exits instead of half-provisioning.
+2. **Start once with `BOOTSTRAP_*` set:** `BOOTSTRAP_ENABLED=true`, `BOOTSTRAP_TENANT_SLUG`,
+   `BOOTSTRAP_TENANT_DISPLAY_NAME`, `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD` (≥ 12
+   characters; see `infra/compose/.env.example`). **In the compose dev stack also set
+   `SEED_ENABLED=false`** — the seed is skipped only in the start that bootstraps; on the next
+   restart it would add its own `dev` tenant with the well-known dev password next to yours.
+   The bootstrap runs in **any** environment, but only while `tenants` is empty — a later start
+   with the same values is a no-op, not a second tenant. The API logs the tenant slug once; it
+   never logs the e-mail or the password (grep-verified, SECURITY.md).
+   *If the API restarts in a loop instead* (`docker compose ps` shows `Restarting`, Traefik 502):
+   `docker compose logs api` — either `Bootstrap:Enabled is true but …` (a variable is missing or
+   the password is too short) or `relation "tenants" does not exist` (step 1 skipped).
+3. **Sign in as the bootstrap admin** with `BOOTSTRAP_ADMIN_EMAIL` / `BOOTSTRAP_ADMIN_PASSWORD`.
+   Every route except `/api/v1/auth/me` and `/api/v1/auth/password` answers 403 until the forced
+   password change is done (`POST /api/v1/auth/password`) — including `/api/v1/admin/users`
+   itself, so the bootstrap admin cannot manage users before rotating the one-time env password.
+   After that: enrol the keyring (`PUT /api/v1/me/keyring`), then use `POST /api/v1/admin/users`
+   to create further users — each gets its own server-generated 20-character one-time password,
+   returned exactly once in the response body and never logged; hand it to the user out of band
+   (screen/clipboard, ADR-0010 A6) and they go through the same forced-change flow on first
+   sign-in.
+4. **Remove `BOOTSTRAP_*` from the environment** once the tenant exists. It is inert from that
+   point on (the empty-tenants guard makes any further start a no-op), but a lingering one-time
+   password in an env file is a finding a security review will flag (SECURITY.md residual).
+5. **Lost password recovery:** an admin resets a user's password with
+   `POST /api/v1/admin/users/{id}/password-reset` (revokes all of that user's sessions, forces a
+   change again) — no psql required. If the *only* admin is locked out there is no API path (the
+   bootstrap is a no-op once any tenant exists): the fix is a versioned, reviewed SQL script that
+   promotes or re-enables a user (`UPDATE users SET role = 2, status = 1 WHERE id = …`), never an
+   ad-hoc statement (Constitution §17). Disabling a user revokes all of that user's sessions.
+
 ## Backup / restore
 
 | Object | Backup method | Restore test |
@@ -136,7 +177,7 @@ Pre-production. Once production exists:
 - [ ] How to rotate `PWDMGR_PEPPER` (requires re-hash on next login, not full re-encrypt). Not introduced yet (`pepper_version` = 0).
 - [ ] Session settings: `Auth__SessionTtl` (default 8 h, absolute), `Auth__CookieSecurePolicy` (`Always` default; only the plain-http dev stack uses `SameAsRequest`), `Auth__LoginRateLimitPermits`/`Window`/`LoginRateLimitPermitsPerClient`/`MaxConcurrentVerifications`, `Forwarded__KnownNetworks__0` (proxy CIDR; required behind Traefik for correct client addresses and `Secure` cookies). `Seed__Enabled`/`Seed__AdminPassword` are Development-only.
 - [ ] How to rotate `DOCKERHUB_TOKEN`.
-- [ ] How to onboard a new tenant admin.
+- [x] How to onboard a new tenant admin. First tenant: "First run" above (ADR-0010). Further users of an existing tenant: an existing `TenantAdmin` calls `POST /api/v1/admin/users` (role `tenantAdmin` or `user`); the response carries a one-time password, shown once. `BOOTSTRAP_*` is only for the very first tenant of a deployment, never for a second one.
 - [ ] How to perform M-of-N recovery for a private vault.
 - [ ] How to revoke a Windows agent.
 - [ ] How to read the audit hash chain and detect tampering.

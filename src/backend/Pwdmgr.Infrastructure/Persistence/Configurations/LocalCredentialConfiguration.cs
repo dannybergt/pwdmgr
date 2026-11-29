@@ -11,6 +11,7 @@ internal sealed class LocalCredentialConfiguration : IEntityTypeConfiguration<Lo
     {
         builder.HasKey(c => c.Id);
         builder.Property(c => c.PasswordHash).HasMaxLength(LocalCredential.PasswordHashMaxLength).IsRequired();
+        builder.Property(c => c.MustChangePassword).HasDefaultValue(false);
 
         builder.HasOne<Tenant>().WithMany().HasForeignKey(c => c.TenantId).OnDelete(DeleteBehavior.Restrict);
 

@@ -1,3 +1,5 @@
+using Pwdmgr.Domain.Identity;
+
 namespace Pwdmgr.Application.Auth;
 
 /// <summary>
@@ -17,4 +19,10 @@ public interface ICurrentUser
     Guid UserId { get; }
 
     Guid SessionId { get; }
+
+    /// <summary>Tenant-internal role (ADR-0010), re-read from the session on every request so a role change takes effect immediately.</summary>
+    TenantRole Role { get; }
+
+    /// <summary>True while a forced password change is pending; composed authorization policies deny every route except <c>/auth/me</c> and <c>/auth/password</c>.</summary>
+    bool MustChangePassword { get; }
 }

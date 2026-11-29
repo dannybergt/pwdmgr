@@ -18,6 +18,11 @@ public sealed class User : TenantScopedEntity
     public required string DisplayName { get; set; }
 
     public UserStatus Status { get; set; } = UserStatus.Active;
+
+    /// <summary>Tenant-internal role (ADR-0010). Grants no vault access by itself — membership is
+    /// still the wrapped key (ADR-0009); <see cref="TenantRole.TenantAdmin"/> only unlocks
+    /// <c>/admin/users</c>.</summary>
+    public TenantRole Role { get; set; } = TenantRole.User;
 }
 
 public enum UserSource
@@ -33,4 +38,10 @@ public enum UserStatus
     Disabled = 2,
     Locked = 3,
     PendingDeletion = 4
+}
+
+public enum TenantRole
+{
+    User = 1,
+    TenantAdmin = 2
 }
