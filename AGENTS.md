@@ -254,19 +254,20 @@ ihn nicht selbst — aus demselben Grund, aus dem der `verifier` nicht der Autor
   Gegen einen VM-Absturz reicht die Platte, aber nur mit fsync — ohne kann ein Commit kurz vor dem
   Absturz als leeres Objekt mit geschriebenem Ref enden und das gemeinsame `.git` beschädigen.
   `executor`, `test-engineer` und `docs-writer` committen nicht; ihren Stand sichert der Hauptlauf.
-- **Drossel: höchstens 2 Agents gleichzeitig je Session.** Es zählt jeder Subagent, also Bau-Agents,
-  `executor` und Tor-Agents. Laufen schon 2, startet der nächste erst, wenn einer fertig ist.
+- **Parallel ohne feste Obergrenze** (Betreiber 2026-11-30: „Drossel aufheben“; ersetzt die Grenze
+  von 2 Agents je Session). Unabhängige Arbeit, also Projekte, Slices und Tore ohne gegenseitige
+  Abhängigkeit, startet gleichzeitig. Begrenzt wird nur durch Abhängigkeiten, nicht durch eine Zahl.
   Reihenfolge der Tore nach einem Slice:
-  - Welle 1: S und ein fälliger Unterprüfer (ops, mig). Ohne Unterprüfer laufen R und S.
-  - Ein zweiter Unterprüfer startet, sobald ein Platz frei ist.
+  - S und alle fälligen Unterprüfer (ops, mig) starten zusammen.
   - R startet, wenn alle Unterprüfer-Berichte vorliegen.
   - V läuft danach und nur auf dem mergefertigen Endstand. Mergefertig heißt: R und S ohne offene
     Fix-Runde nach §2.8. V läuft nie parallel zu R oder S.
 
-  *Fertig:* `laeufe.aktiv` zeigt für die Session nie mehr als 2 Einträge. Der Hook
-  `sicherungspunkt.sh` meldet am Turn-Ende mehr als 2 laufende Agents. Warum: Am 2026-09-30
-  verbrauchten parallele opus-Läufe ein Wochenbudget in Stunden. Am 2026-11-11 liefen trotzdem R, S
-  und V gleichzeitig auf einem Zwischenstand, den die Fix-Runde danach wieder änderte.
+  *Fertig:* `laeufe.aktiv` enthält nie gleichzeitig einen Eintrag mit `tor: V` und einen mit
+  `tor: R` oder `tor: S` für dasselbe `projekt`. Warum: Am 2026-11-11 liefen R, S und V gleichzeitig auf einem
+  Zwischenstand, den die Fix-Runde danach wieder änderte. Die frühere Zahlgrenze (Anlass
+  2026-09-30: parallele opus-Läufe verbrauchten ein Wochenbudget in Stunden) hat der Betreiber
+  bewusst aufgehoben; das Budget trägt er, die Modellwahl je Rolle bleibt der Hebel.
 - Auf einen Subagent wird nicht mit `TaskOutput` gewartet (das liefert das Rohtranskript statt
   des Berichts); sein Bericht kommt als Nachricht, die Zwischenzeit füllt unabhängige Arbeit.
 
@@ -460,7 +461,7 @@ Jeder neue Service / jede Änderung an existierenden Services berücksichtigt:
 - **Metriken** für kritische Pfade (Latency, Error-Rate, Throughput) im Prometheus-Format oder vergleichbar — sobald ein Scraper sie abholt; ohne Scraper keine Metrik-Endpunkte auf Vorrat (§2.5).
 - **Trace-IDs** über Service-Grenzen weiterreichen.
 - **Den Nachweis führt der `ops-reviewer`** — Unterprüfer zu Tor R, vom Hauptlauf vor dem
-  `reviewer` gestartet (Wellen nach §4 Phase 3), sobald ein Diff `Dockerfile`, `docker-compose*.yml`, Healthchecks,
+  `reviewer` gestartet (Reihenfolge nach §4 Phase 3), sobald ein Diff `Dockerfile`, `docker-compose*.yml`, Healthchecks,
   Logging/Metriken, systemd-Units oder `OPERATIONS.md` berührt: die Punkte oben,
   Compose-Hygiene (§3 Prefix/Ports, Healthcheck, Restart, Log-Limits), **Image-Pins, Digests,
   Non-Root** (§10), Runbook. Sein Bericht geht an den `reviewer` (*Unterprüfer*-Zeile).
@@ -476,7 +477,7 @@ Jeder neue Service / jede Änderung an existierenden Services berücksichtigt:
 - **Keine destruktiven Operationen** (`DROP COLUMN`, `DROP TABLE`, `ALTER COLUMN ... NOT NULL` ohne Default) im selben Deploy wie der Code, der die Spalte zuletzt nutzt; eine destruktive Änderung an bestehender Struktur braucht außerdem die Freigabe nach §13.
 - Daten in produktiven Datenbanken ändern sich nur über versionierte, reviewte Migrationen oder Skripte — niemals ad hoc.
 - **Den Nachweis führt der `migration-reviewer`** — Unterprüfer zu Tor R, vom Hauptlauf
-  vor dem `reviewer` gestartet (Wellen nach §4 Phase 3), sobald ein Diff `migrations/`, `alembic/`, Schema-
+  vor dem `reviewer` gestartet (Reihenfolge nach §4 Phase 3), sobald ein Diff `migrations/`, `alembic/`, Schema-
   Definitionen oder Daten-/Seed-Skripte berührt: die Punkte oben. Sein Bericht geht an den
   `reviewer` (*Unterprüfer*-Zeile); fällig ohne Bericht heißt dort „FEHLT", und das ist ein
   Blocker.
@@ -815,7 +816,7 @@ Index der harten Leitplanken, je Zeile das Zielverhalten; Regel und Warum stehen
 - Gepushte Commits ohne `--amend` (§14).
 - Nach jedem Block selbst einen Sicherungspunkt setzen, nie auf `/pause` warten (§2.9).
 - Zwischenstände per `refs/sicherung/<s8>/…` ohne CI sichern, den PR-Branch nur gebündelt pushen (§14).
-- Höchstens 2 Agents gleichzeitig je Session, `verifier` nur auf dem mergefertigen Endstand (§4 Phase 3).
+- Unabhängige Arbeit parallel, `verifier` nur auf dem mergefertigen Endstand, nie neben R oder S (§4 Phase 3).
 
 ---
 
